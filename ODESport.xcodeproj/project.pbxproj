@@ -1,0 +1,62 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		111111111111111111111111 = {isa = PBXBuildFile; fileRef = 222222222222222222222222; };
+		111111111111111111111112 = {isa = PBXBuildFile; fileRef = 222222222222222222222223; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		222222222222222222222222 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		222222222222222222222223 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		333333333333333333333333 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ODESport.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		444444444444444444444444 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		555555555555555555555555 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = ( ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		666666666666666666666666 = {isa = PBXGroup; children = (777777777777777777777777, 888888888888888888888888, 999999999999999999999999, ); sourceTree = "<group>"; };
+		777777777777777777777777 = {isa = PBXGroup; children = (333333333333333333333333, ); name = Products; sourceTree = "<group>"; };
+		888888888888888888888888 = {isa = PBXGroup; children = (222222222222222222222222, 222222222222222222222223, ); path = ODESport; sourceTree = "<group>"; };
+		999999999999999999999999 = {isa = PBXGroup; children = (AAAAAAAAAAAAAAAAAAAAAAAA, ); name = ODESport.xcodeproj; sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAAAA = {isa = PBXFileReference; lastKnownFileType = text; path = project.pbxproj; sourceTree = "<group>"; };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		BBBBBBBBBBBBBBBBBBBBBBBB = {isa = PBXNativeTarget; buildConfigurationList = CCCCCCCCCCCCCCCCCCCCCCCC; buildPhases = (DDDDDDDDDDDDDDDDDDDDDDDD, 555555555555555555555555, EEEEEEEEEEEEEEEEEEEEEEEE, ); buildRules = ( ); dependencies = ( ); name = ODESport; productName = ODESport; productReference = 333333333333333333333333; productType = "com.apple.product-type.application"; };
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		FFFFFFFFFFFFFFFFFFFFFFFF = {isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = 1; LastSwiftUpdateCheck = 1500; LastUpgradeCheck = 1500; TargetAttributes = { BBBBBBBBBBBBBBBBBBBBBBBB = { CreatedOnToolsVersion = 15.0; }; }; }; buildConfigurationList = 111111111111111111111113; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = 666666666666666666666666; productRefGroup = 777777777777777777777777; projectDirPath = ""; projectRoot = ""; targets = (BBBBBBBBBBBBBBBBBBBBBBBB, ); };
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		DDDDDDDDDDDDDDDDDDDDDDDD = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ( ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		EEEEEEEEEEEEEEEEEEEEEEEE = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (111111111111111111111111, ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		121212121212121212121212 = {isa = XCBuildConfiguration; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES; CLANG_ANALYZER_NONNULL = YES; CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = ODESport/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks"); MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = com.eymen.odesport; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+		131313131313131313131313 = {isa = XCBuildConfiguration; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES; CLANG_ANALYZER_NONNULL = YES; CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = ODESport/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks"); MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = com.eymen.odesport; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+		141414141414141414141414 = {isa = XCBuildConfiguration; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ANALYZER_NONNULL = YES; CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = ODESport/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks"); MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = com.eymen.odesport; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+		151515151515151515151515 = {isa = XCBuildConfiguration; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ANALYZER_NONNULL = YES; CLANG_ENABLE_MODULES = YES; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_TEAM = ""; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = ODESport/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 16.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks"); MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = com.eymen.odesport; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		111111111111111111111113 = {isa = XCConfigurationList; buildConfigurations = (141414141414141414141414, 151515151515151515151515, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		CCCCCCCCCCCCCCCCCCCCCCCC = {isa = XCConfigurationList; buildConfigurations = (121212121212121212121212, 131313131313131313131313, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+/* End XCConfigurationList section */
+	};
+	rootObject = FFFFFFFFFFFFFFFFFFFFFFFF;
+}
