@@ -6,7 +6,7 @@ import MapKit
 import Speech
 import AVFoundation
 import CoreLocation
-import MessageUI
+
 
 // --- AYARLAR ---
 let FREN_TERS: Bool = false
