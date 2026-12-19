@@ -16,11 +16,15 @@ jobs:
           t = p.read_text()
           t = t.replace('buildSettings = {', 'buildSettings = { SUPPORTED_PLATFORMS = iphoneos; SDKROOT = iphoneos; TARGETED_DEVICE_FAMILY = \"1,2\"; IPHONEOS_DEPLOYMENT_TARGET = 17.0;')
           p.write_text(t)
+          s = pathlib.Path('ODESport/ContentView.swift')
+          c = s.read_text()
+          c = c.replace('NSView', 'UIView')
+          s.write_text(c)
           print('patched')
           "
       - name: Build for iOS
         run: |
-          xcodebuild -project ODESport.xcodeproj -scheme ODESport -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project ODESport.xcodeproj -scheme ODESport -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO IPHONEOS_DEPLOYMENT_TARGET=17.0 build
       - name: Create Payload
         run: |
           mkdir -p Payload
