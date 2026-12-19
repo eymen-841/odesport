@@ -8,9 +8,19 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Patch project for iOS
+        run: |
+          python3 -c "
+          import pathlib
+          p = pathlib.Path('ODESport.xcodeproj/project.pbxproj')
+          t = p.read_text()
+          t = t.replace('buildSettings = {', 'buildSettings = { SUPPORTED_PLATFORMS = iphoneos; SDKROOT = iphoneos; TARGETED_DEVICE_FAMILY = \"1,2\"; IPHONEOS_DEPLOYMENT_TARGET = 17.0;')
+          p.write_text(t)
+          print('patched')
+          "
       - name: Build for iOS
         run: |
-          xcodebuild -project ODESport.xcodeproj -scheme ODESport -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO SDKROOT=iphoneos SUPPORTED_PLATFORMS=iphoneos TARGETED_DEVICE_FAMILY=1,2 build
+          xcodebuild -project ODESport.xcodeproj -scheme ODESport -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO build
       - name: Create Payload
         run: |
           mkdir -p Payload
