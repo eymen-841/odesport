@@ -199,7 +199,7 @@ class AIAssistant: NSObject, ObservableObject {
     func listen() {
         guard !isListening else { return }; isListening = true
         SFSpeechRecognizer.requestAuthorization { _ in }
-        if true {
+       // Mac'te ses izni yok
         audioEngine = AVAudioEngine(); request = SFSpeechAudioBufferRecognitionRequest()
         guard let req = request else { return }; req.shouldReportPartialResults = false
         let input = audioEngine.inputNode; let format = input.outputFormat(forBus: 0)
