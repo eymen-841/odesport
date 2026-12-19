@@ -7,7 +7,6 @@ import Speech
 import AVFoundation
 import CoreLocation
 
-
 // --- AYARLAR ---
 let FREN_TERS: Bool = false
 let GEMINI_API_KEY = "" // SADECE kendi local kopyana yaz, GitHub'a boş bırak
@@ -109,12 +108,10 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private func startPolling() {
         guard !polling else { return }; polling = true
         Task {
-            // Android elmhepsi'deki liste + standart PID'ler
             let pids = ["010C","010D","0105","012F","0111","ATRV","0104","010F","0110","010E","0106","0107","0146","221101","2211B6","221103"]
             var i = 0
             while polling && !Task.isCancelled {
                 let cmd = pids[i % pids.count]
-                // Ford özel PID'ler için header lazım
                 if cmd.hasPrefix("2211") { await send("ATSH6C410F1") }
                 else if cmd == "221103" { await send("ATSH6C410F1") }
                 else { await send("ATSH7E0") }
@@ -144,7 +141,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         if let r = clean.range(of: "4107") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.ltft = (Double(self.hv(t,0))-128)*100/128 } } }
         if let r = clean.range(of: "4146") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.disSicaklik = self.hv(t,0)-40 } } }
         if clean.contains("V") && clean.count < 8 { let v = clean.replacingOccurrences(of: "V", with: ""); if let d = Double(v) { DispatchQueue.main.async { self.vehicle.voltage = d } } }
-        // Android'deki 221101 - klima + fren, 2211B6 - vites
         if let r = clean.range(of: "621101") {
             let t = String(clean[r.upperBound...]); if t.count >= 2 {
                 let raw = self.hv(t,0)
@@ -164,14 +160,12 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
                 DispatchQueue.main.async { self.vehicle.gear = gear }
             }
         }
-        // Hızdan vites tahmini - Android'deki gibi, 2211B6 gelmezse
         if self.vehicle.speed > 3 && self.vehicle.rpm > 0 {
             let o = Double(self.vehicle.rpm) / Double(self.vehicle.speed)
             if self.vehicle.gear == "P/N" || self.vehicle.gear == "?" {
                 DispatchQueue.main.async { self.vehicle.gear = o > 70 ? "1" : o > 42 ? "2" : o > 27 ? "3" : "4" }
             }
         }
-        // MAF'tan yakıt hesabı - Android hesapla() gibi
         if self.vehicle.maf > 0 && self.vehicle.speed > 3 {
             let fuelRate = self.vehicle.maf * 0.329
             let instant = fuelRate / Double(self.vehicle.speed) * 100
@@ -184,7 +178,7 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     }
 }
 
-// ---------- ASİSTAN - Android server /api/chat ----------
+// ---------- ASİSTAN ----------
 class AIAssistant: NSObject, ObservableObject {
     @Published var isListening = false
     @Published var lastHeard = ""
@@ -248,7 +242,6 @@ class AIAssistant: NSObject, ObservableObject {
         if self.isListening { finish(with: lastText) }
     }
 }
-    
     func handleCommand(_ text: String) {   let t = text.lowercased()
         if t.contains("müzik") || t.contains("şarkı") || t.contains("çal") {
             var q = t.replacingOccurrences(of: "çal", with: "").trimmingCharacters(in: .whitespaces)
@@ -266,7 +259,8 @@ class AIAssistant: NSObject, ObservableObject {
         let connected = v?.connected ?? false
         let vehicleText = connected ? "[Arac verisi: devir \(v?.rpm ?? 0), hiz \(v?.speed ?? 0), hararet \(v?.coolant ?? 0), voltaj \(v?.voltage ?? 0), fren \(v?.fren ?? ""), yakit %\(Int(v?.fuelLevel ?? 0)), vites \(v?.gear ?? ""), klima \(v?.klima ?? "")]" : "[Arac verisi yok, baglanti yok. Aracin su anki degerini sorarsa goremedigini soyle, deger uydurma.]"
         let fullPrompt = text + " " + vehicleText
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(GEMINI_API_KEY)") else { speak("Anahtar hatası var."); return }
+        // DÜZELTME 1: Model güncellendi -> gemini-3.8-flash (en güncel, ücretsiz katmanda çalışıyor)
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=\(GEMINI_API_KEY)") else { speak("Anahtar hatası var."); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
             "system_instruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Spor tesisi, üyelik, tesis veya Odesport gibi konulardan bahsetme, kendini öyle tanıtma. Kullanıcının sorusuna odaklan, gerektiğinde detaylı açıkla. KRITIK KURAL: Sayisal degerleri SADECE arac verisinden al. Veride olmayan bir degeri ASLA tahmin etme veya turetme; yoksa acikca bu veri yok de."]]],
@@ -275,9 +269,20 @@ class AIAssistant: NSObject, ObservableObject {
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         speak("Bakıyorum Sinan...")
-        URLSession.shared.dataTask(with: req) { data, _, _ in
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            // DÜZELTME 2: Artık hatayı gizlemiyoruz, ekranda gösteriyoruz
+            if let error = error {
+                DispatchQueue.main.async { self.speak("Bağlantı hatası: \(error.localizedDescription)") }
+                return
+            }
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                let errText = String(data: data ?? Data(), encoding: .utf8) ?? "bilinmeyen hata"
+                DispatchQueue.main.async { self.speak("Gemini hatası \(http.statusCode): \(errText.prefix(400))") }
+                return
+            }
             guard let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cands = json["candidates"] as? [[String: Any]], let content = cands.first?["content"] as? [String: Any], let parts = content["parts"] as? [[String: Any]], let answer = parts.first?["text"] as? String else {
-                DispatchQueue.main.async { self.speak("Sinan, Gemini'den cevap alamadım. Anahtarı kontrol edelim.") }
+                let errText = String(data: data ?? Data(), encoding: .utf8) ?? "bilinmeyen hata"
+                DispatchQueue.main.async { self.speak("Hata: \(errText.prefix(300))") }
                 return
             }
             DispatchQueue.main.async { self.speak(answer) }
