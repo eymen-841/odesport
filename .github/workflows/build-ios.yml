@@ -24,7 +24,7 @@ jobs:
           "
       - name: Build for iOS
         run: |
-          xcodebuild -project ODESport.xcodeproj -scheme ODESport -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO IPHONEOS_DEPLOYMENT_TARGET=17.0 build
+          xcodebuild -project ODESport.xcodeproj -scheme ODESport -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO IPHONEOS_DEPLOYMENT_TARGET=17.0 -derivedDataPath build build
       - name: Create Payload
         run: |
           mkdir -p Payload
