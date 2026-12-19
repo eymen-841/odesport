@@ -1,0 +1,20 @@
+name: Build iOS
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build for iOS
+        run: |
+          xcodebuild -project ODESport.xcodeproj -scheme ODESport -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO build
+          mkdir -p Payload
+          cp -r $(find ~/Library/Developer/Xcode/DerivedData -name "ODESport.app" | head -n 1) Payload/
+          zip -r ODESport-iOS.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ODESport-iOS
+          path: ODESport-iOS.ipa
