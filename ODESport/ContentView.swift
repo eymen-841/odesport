@@ -199,7 +199,7 @@ class AIAssistant: NSObject, ObservableObject {
     func listen() {
         guard !isListening else { return }; isListening = true
         SFSpeechRecognizer.requestAuthorization { _ in }
-        AVAudioSession.sharedInstance().requestRecordPermission { _ in }
+        if true {
         audioEngine = AVAudioEngine(); request = SFSpeechAudioBufferRecognitionRequest()
         guard let req = request else { return }; req.shouldReportPartialResults = false
         let input = audioEngine.inputNode; let format = input.outputFormat(forBus: 0)
@@ -275,7 +275,7 @@ struct MapView: View {
             Map(position: $vm.position) {
                 UserAnnotation()
                 if let r = vm.route { MapPolyline(r.polyline).stroke(.blue, lineWidth: 6) }
-            }.mapStyle(vm.showTraffic ? .standard(traffic: .automatic) : .standard)
+           }.mapStyle(.standard)
             HStack {
                 TextField("Nereye?", text: $vm.destinationText).textFieldStyle(.roundedBorder).background(.white)
                 Button("Rota") { vm.navigate(to: vm.destinationText) }.buttonStyle(.borderedProminent)
