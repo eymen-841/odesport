@@ -200,22 +200,54 @@ class AIAssistant: NSObject, ObservableObject {
         synth.speak(u); DispatchQueue.main.async { self.lastAnswer = text }
     }
     func listen() {
-        guard !isListening else { return }; isListening = true
-        SFSpeechRecognizer.requestAuthorization { _ in }
-        AVAudioSession.sharedInstance().requestRecordPermission { _ in }
-        audioEngine = AVAudioEngine(); request = SFSpeechAudioBufferRecognitionRequest()
-        guard let req = request else { return }
-        let input = audioEngine.inputNode; let format = input.outputFormat(forBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in req.append(buf) }
-        try? audioEngine.start()
-        recognizer?.recognitionTask(with: req) { res, _ in
-            if let t = res?.bestTranscription.formattedString, res?.isFinal == true {
-                self.isListening = false; self.audioEngine.stop(); input.removeTap(onBus: 0)
-                self.lastHeard = t; self.handleCommand(t)
-            }
+    guard !isListening else { return }
+    isListening = true
+    SFSpeechRecognizer.requestAuthorization { _ in }
+    AVAudioSession.sharedInstance().requestRecordPermission { _ in }
+    audioEngine.stop()
+    audioEngine.inputNode.removeTap(onBus: 0)
+    request = nil
+    let session = AVAudioSession.sharedInstance()
+    try? session.setCategory(.record, mode: .measurement, options: .duckOthers)
+    try? session.setActive(true, options: .notifyOthersOnDeactivation)
+    audioEngine = AVAudioEngine()
+    request = SFSpeechAudioBufferRecognitionRequest()
+    guard let req = request else { isListening = false; return }
+    req.shouldReportPartialResults = true
+    let input = audioEngine.inputNode
+    let format = input.outputFormat(forBus: 0)
+    input.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in req.append(buf) }
+    try? audioEngine.start()
+    var lastText = ""
+    var silenceTimer: Timer?
+    func finish(with text: String) {
+        silenceTimer?.invalidate()
+        self.isListening = false
+        self.audioEngine.stop()
+        input.removeTap(onBus: 0)
+        self.request = nil
+        if !text.isEmpty {
+            self.lastHeard = text
+            self.handleCommand(text)
+        } else {
+            self.speak("Sinan, seni duyamadim, tekrar soyler misin?")
         }
     }
-    func handleCommand(_ text: String) {
+    recognizer?.recognitionTask(with: req) { res, error in
+        if let t = res?.bestTranscription.formattedString, !t.isEmpty {
+            lastText = t
+            silenceTimer?.invalidate()
+            silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { _ in
+                finish(with: lastText)
+            }
+        }
+        if res?.isFinal == true { finish(with: lastText) }
+        if error != nil { finish(with: lastText) }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+        if self.isListening { finish(with: lastText) }
+    }
+}
         let t = text.lowercased()
         if t.contains("müzik") || t.contains("şarkı") || t.contains("çal") {
             var q = t.replacingOccurrences(of: "çal", with: "").trimmingCharacters(in: .whitespaces)
