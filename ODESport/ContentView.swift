@@ -9,7 +9,7 @@ import CoreLocation
 
 // --- AYARLAR ---
 let FREN_TERS: Bool = false
-let GEMINI_API_KEY = "" // SADECE kendi local kopyana yaz, GitHub'a boş bırak
+let GEMINI_API_KEY = "" // GitHub Actions Secrets'tan otomatik dolar, elle yazma
 
 struct VehicleData {
     var rpm = 0
@@ -259,8 +259,13 @@ class AIAssistant: NSObject, ObservableObject {
         let connected = v?.connected ?? false
         let vehicleText = connected ? "[Arac verisi: devir \(v?.rpm ?? 0), hiz \(v?.speed ?? 0), hararet \(v?.coolant ?? 0), voltaj \(v?.voltage ?? 0), fren \(v?.fren ?? ""), yakit %\(Int(v?.fuelLevel ?? 0)), vites \(v?.gear ?? ""), klima \(v?.klima ?? "")]" : "[Arac verisi yok, baglanti yok. Aracin su anki degerini sorarsa goremedigini soyle, deger uydurma.]"
         let fullPrompt = text + " " + vehicleText
-        // DÜZELTME 1: Model güncellendi -> gemini-3.8-flash (en güncel, ücretsiz katmanda çalışıyor)
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=\(GEMINI_API_KEY)") else { speak("Anahtar hatası var."); return }
+        // DUZELTME: Android ile ayni model -> gemini-3.5-flash-lite
+        let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanKey.isEmpty {
+            speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli.")
+            return
+        }
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(cleanKey)") else { speak("Anahtar hatası var."); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
             "system_instruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Spor tesisi, üyelik, tesis veya Odesport gibi konulardan bahsetme, kendini öyle tanıtma. Kullanıcının sorusuna odaklan, gerektiğinde detaylı açıkla. KRITIK KURAL: Sayisal degerleri SADECE arac verisinden al. Veride olmayan bir degeri ASLA tahmin etme veya turetme; yoksa acikca bu veri yok de."]]],
@@ -270,7 +275,6 @@ class AIAssistant: NSObject, ObservableObject {
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         speak("Bakıyorum Sinan...")
         URLSession.shared.dataTask(with: req) { data, response, error in
-            // DÜZELTME 2: Artık hatayı gizlemiyoruz, ekranda gösteriyoruz
             if let error = error {
                 DispatchQueue.main.async { self.speak("Bağlantı hatası: \(error.localizedDescription)") }
                 return
