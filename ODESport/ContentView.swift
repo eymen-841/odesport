@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Sürüm - JFIND JF327
-// Android'deki localhost:8765 ekranının aynısı
+// Android elmhepsi + server mantığının iPhone karşılığı
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -8,8 +8,9 @@ import AVFoundation
 import CoreLocation
 import MessageUI
 
-// --- AYAR: Fren ters ise true yap ---
+// --- AYARLAR ---
 let FREN_TERS: Bool = false
+let GEMINI_API_KEY = "" // SADECE kendi local kopyana yaz, GitHub'a boş bırak
 
 struct VehicleData {
     var rpm = 0
@@ -25,6 +26,14 @@ struct VehicleData {
     var frenRaw = 0
     var fren = "BIRAKILI"
     var connected = false
+    // Android elmhepsi'den eklenenler
+    var gear = "P/N"
+    var klima = "OFF"
+    var disSicaklik = 0
+    var stft: Double = 0
+    var ltft: Double = 0
+    var fuelLiters: Double = 0
+    var rangeKm = 0
 }
 
 // ---------- BLE - JFIND JF327 ----------
@@ -60,11 +69,8 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         if !foundDevices.contains(where: { $0.identifier == peripheral.identifier }) {
             DispatchQueue.main.async { self.foundDevices.append(peripheral) }
         }
-        // JFIND JF327'yi otomatik bulup bağlan
         let n = (peripheral.name ?? "").uppercased()
-        if n.contains("JFIND") || n.contains("JF327") {
-            connect(to: peripheral)
-        }
+        if n.contains("JFIND") || n.contains("JF327") { connect(to: peripheral) }
     }
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         peripheral.delegate = self; peripheral.discoverServices(nil)
@@ -103,10 +109,16 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private func startPolling() {
         guard !polling else { return }; polling = true
         Task {
-            let pids = ["010C","010D","0105","012F","0111","ATRV","0104","010F","0110","010E","221102"]
+            // Android elmhepsi'deki liste + standart PID'ler
+            let pids = ["010C","010D","0105","012F","0111","ATRV","0104","010F","0110","010E","0106","0107","0146","221101","2211B6","221103"]
             var i = 0
             while polling && !Task.isCancelled {
-                await send(pids[i % pids.count]); i += 1
+                let cmd = pids[i % pids.count]
+                // Ford özel PID'ler için header lazım
+                if cmd.hasPrefix("2211") { await send("ATSH6C410F1") }
+                else if cmd == "221103" { await send("ATSH6C410F1") }
+                else { await send("ATSH7E0") }
+                await send(cmd); i += 1
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
         }
@@ -128,18 +140,51 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         if let r = clean.range(of: "410F") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.intakeTemp = self.hv(t,0)-40 } } }
         if let r = clean.range(of: "4110") { let t = String(clean[r.upperBound...]); if t.count >= 4 { DispatchQueue.main.async { self.vehicle.maf = Double(self.hv(t,0)*256+self.hv(t,2))/100 } } }
         if let r = clean.range(of: "410E") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.advance = Double(self.hv(t,0))/2 - 64 } } }
+        if let r = clean.range(of: "4106") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.stft = (Double(self.hv(t,0))-128)*100/128 } } }
+        if let r = clean.range(of: "4107") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.ltft = (Double(self.hv(t,0))-128)*100/128 } } }
+        if let r = clean.range(of: "4146") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.disSicaklik = self.hv(t,0)-40 } } }
         if clean.contains("V") && clean.count < 8 { let v = clean.replacingOccurrences(of: "V", with: ""); if let d = Double(v) { DispatchQueue.main.async { self.vehicle.voltage = d } } }
-        if let r = clean.range(of: "621102") {
+        // Android'deki 221101 - klima + fren, 2211B6 - vites
+        if let r = clean.range(of: "621101") {
             let t = String(clean[r.upperBound...]); if t.count >= 2 {
-                var ham = (hv(t,0) & 16) != 0 ? 1 : 0
+                let raw = self.hv(t,0)
+                var ham = (raw & 2) != 0 ? 1 : 0
                 if FREN_TERS { ham = ham == 1 ? 0 : 1 }
-                DispatchQueue.main.async { self.vehicle.frenRaw = self.hv(t,0); self.vehicle.fren = ham == 1 ? "BASILI" : "BIRAKILI" }
+                DispatchQueue.main.async {
+                    self.vehicle.frenRaw = raw
+                    self.vehicle.fren = ham == 1 ? "BASILI" : "BIRAKILI"
+                    self.vehicle.klima = (raw & 1) != 0 ? "ON" : "OFF"
+                }
+            }
+        }
+        if let r = clean.range(of: "6211B6") {
+            let t = String(clean[r.upperBound...]); if t.count >= 2 {
+                let g = self.hv(t,0)
+                let gear = g == 128 ? "P/N" : g == 1 ? "R" : g == 16 ? "D" : g == 4 ? "2" : g == 2 ? "1" : "?"
+                DispatchQueue.main.async { self.vehicle.gear = gear }
+            }
+        }
+        // Hızdan vites tahmini - Android'deki gibi, 2211B6 gelmezse
+        if self.vehicle.speed > 3 && self.vehicle.rpm > 0 {
+            let o = Double(self.vehicle.rpm) / Double(self.vehicle.speed)
+            if self.vehicle.gear == "P/N" || self.vehicle.gear == "?" {
+                DispatchQueue.main.async { self.vehicle.gear = o > 70 ? "1" : o > 42 ? "2" : o > 27 ? "3" : "4" }
+            }
+        }
+        // MAF'tan yakıt hesabı - Android hesapla() gibi
+        if self.vehicle.maf > 0 && self.vehicle.speed > 3 {
+            let fuelRate = self.vehicle.maf * 0.329
+            let instant = fuelRate / Double(self.vehicle.speed) * 100
+            DispatchQueue.main.async {
+                self.vehicle.fuelLiters = self.vehicle.fuelLevel / 100 * 55
+                self.vehicle.rangeKm = Int(self.vehicle.fuelLiters / 9 * 100)
+                _ = instant
             }
         }
     }
 }
 
-// ---------- ASİSTAN ----------
+// ---------- ASİSTAN - Android server /api/chat ----------
 class AIAssistant: NSObject, ObservableObject {
     @Published var isListening = false
     @Published var lastHeard = ""
@@ -152,7 +197,7 @@ class AIAssistant: NSObject, ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     func speak(_ text: String) {
         let u = AVSpeechUtterance(string: text); u.voice = AVSpeechSynthesisVoice(language: "tr-TR"); u.rate = 0.52
-        synth.speak(u); lastAnswer = text
+        synth.speak(u); DispatchQueue.main.async { self.lastAnswer = text }
     }
     func listen() {
         guard !isListening else { return }; isListening = true
@@ -180,18 +225,34 @@ class AIAssistant: NSObject, ObservableObject {
         if t.contains("müziği durdur") || t.contains("müziği kapat") { onTool?("stopMusic", [:]); speak("Müzik durduruldu."); return }
         if t.contains("kamera") && t.contains("aç") { onTool?("openCamera", [:]); speak("Kamera açıldı."); return }
         if t.contains("kamera") && t.contains("kapat") { onTool?("closeCamera", [:]); speak("Kamera kapatıldı."); return }
-        if t.contains("fren analizi") || t.contains("fren") { onTool?("frenAnalizi", [:]); speak("Fren analizi yapılıyor."); return }
-        if t.contains("e-mail") || t.contains("mail gönder") || t.contains("eposta") { onTool?("sendMail", [:]); speak("E-mail gönderiliyor."); return }
         if t.contains("harita") { onTool?("showMap", [:]); speak("Harita açılıyor."); return }
-        if t.contains("hızım") || t.contains("durum") || t.contains("devir") || t.contains("yakıt") {
-            if let v = getVehicle?() { speak("Hızın \(v.speed), devrin \(v.rpm), yakıtın yüzde \(Int(v.fuelLevel)), fren \(v.fren).") }
-            return
-        }
-        speak("Anlamadım, tekrar söyler misin?")
+        askGemini(text)
+    }
+    func askGemini(_ text: String) {
+        let v = getVehicle?()
+        let connected = v?.connected ?? false
+        let vehicleText = connected ? "[Arac verisi: devir \(v?.rpm ?? 0), hiz \(v?.speed ?? 0), hararet \(v?.coolant ?? 0), voltaj \(v?.voltage ?? 0), fren \(v?.fren ?? ""), yakit %\(Int(v?.fuelLevel ?? 0)), vites \(v?.gear ?? ""), klima \(v?.klima ?? "")]" : "[Arac verisi yok, baglanti yok. Aracin su anki degerini sorarsa goremedigini soyle, deger uydurma.]"
+        let fullPrompt = text + " " + vehicleText
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(GEMINI_API_KEY)") else { speak("Anahtar hatası var."); return }
+        var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "system_instruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Spor tesisi, üyelik, tesis veya Odesport gibi konulardan bahsetme, kendini öyle tanıtma. Kullanıcının sorusuna odaklan, gerektiğinde detaylı açıkla. KRITIK KURAL: Sayisal degerleri SADECE arac verisinden al. Veride olmayan bir degeri ASLA tahmin etme veya turetme; yoksa acikca bu veri yok de."]]],
+            "contents": [["parts": [["text": fullPrompt]]]],
+            "generationConfig": ["maxOutputTokens": 300]
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        speak("Bakıyorum Sinan...")
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            guard let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cands = json["candidates"] as? [[String: Any]], let content = cands.first?["content"] as? [String: Any], let parts = content["parts"] as? [[String: Any]], let answer = parts.first?["text"] as? String else {
+                DispatchQueue.main.async { self.speak("Sinan, Gemini'den cevap alamadım. Anahtarı kontrol edelim.") }
+                return
+            }
+            DispatchQueue.main.async { self.speak(answer) }
+        }.resume()
     }
 }
 
-// ---------- KAMERA - iPhone için düzeltildi ----------
+// ---------- KAMERA ----------
 struct CameraView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let p = UIImagePickerController(); p.sourceType = .camera; return p
@@ -199,7 +260,7 @@ struct CameraView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
 }
 
-// ---------- DASHBOARD - Senin fotoğraftaki ekran ----------
+// ---------- DASHBOARD ----------
 struct ContentView: View {
     @StateObject var ble = BLEManager()
     @StateObject var assistant = AIAssistant()
@@ -211,7 +272,6 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // ÜST BAR - Fotoğraftaki gibi
             HStack {
                 Text("ODESPORT").bold().foregroundColor(.white)
                 Spacer()
@@ -221,13 +281,12 @@ struct ContentView: View {
             HStack {
                 TopStat(title: "HIZ", value: "\(ble.vehicle.speed)")
                 TopStat(title: "DEVİR", value: "\(ble.vehicle.rpm)")
-                TopStat(title: "VİTES", value: "P/N")
+                TopStat(title: "VİTES", value: ble.vehicle.gear)
                 TopStat(title: "YAKIT", value: "%\(Int(ble.vehicle.fuelLevel))")
                 TopStat(title: "SOĞUTMA", value: "\(ble.vehicle.coolant)°")
             }.padding(8).background(Color(red: 0.08, green: 0.13, blue: 0.25))
 
             TabView(selection: $selectedTab) {
-                // GENEL - Kartlar
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                         Card(title: "MOTOR DEVRİ", value: "\(ble.vehicle.rpm)", unit: "rpm")
@@ -241,7 +300,12 @@ struct ContentView: View {
                         Card(title: "MAF", value: String(format: "%.1f", ble.vehicle.maf), unit: "g/s")
                         Card(title: "ATEŞLEME AVANSI", value: String(format: "%.1f", ble.vehicle.advance), unit: "°")
                         Card(title: "FREN", value: ble.vehicle.fren, unit: "", isAlert: ble.vehicle.fren == "BASILI")
-                        Card(title: "VİTES", value: "P/N", unit: "")
+                        Card(title: "VİTES", value: ble.vehicle.gear, unit: "")
+                        Card(title: "KLİMA", value: ble.vehicle.klima, unit: "")
+                        Card(title: "DIŞ HAVA", value: "\(ble.vehicle.disSicaklik)", unit: "°C")
+                        Card(title: "KISA TRIM", value: String(format: "%.1f", ble.vehicle.stft), unit: "%")
+                        Card(title: "UZUN TRIM", value: String(format: "%.1f", ble.vehicle.ltft), unit: "%")
+                        Card(title: "MENZİL", value: "\(ble.vehicle.rangeKm)", unit: "km")
                     }.padding()
                     Button("ELM327'yi Ara - JFIND JF327") { ble.startScan(); showDevices = true }.buttonStyle(.borderedProminent)
                     if showDevices {
@@ -250,14 +314,9 @@ struct ContentView: View {
                         }
                     }
                 }.tabItem { Label("Genel", systemImage: "gauge.with.dots.needle") }.tag(0)
-
-                // HARİTA
                 MapViewWrapper().tabItem { Label("Harita", systemImage: "map") }.tag(1)
-                // MOTOR / YAKIT özet
                 VStack { Text("Fren Analizi").font(.title2).bold(); Text("Fren: \(ble.vehicle.fren) (raw: \(ble.vehicle.frenRaw))"); Button("Fren Analizi Yap") { showFrenAnaliz = true } }.tabItem { Label("Motor", systemImage: "engine.combustion") }.tag(2)
-                // ASİSTAN
                 AssistantPanel(assistant: assistant).tabItem { Label("Asistan", systemImage: "mic") }.tag(3)
-                // AYARLAR
                 VStack(spacing: 16) {
                     Button("E-mail Gönder") { showMail = true }
                     Button("Kamerayı Aç") { showCamera = true }
@@ -265,8 +324,6 @@ struct ContentView: View {
                     Text(ble.status).font(.caption)
                 }.tabItem { Label("Ayarlar", systemImage: "gear") }.tag(4)
             }
-
-            // ALTTA ASİSTAN BAR - Fotoğraftaki gibi
             VStack {
                 Text("ODESPORT ASİSTAN - \(assistant.lastAnswer.isEmpty ? "HAZIR" : assistant.lastAnswer)").font(.caption).foregroundColor(.white)
                 Text("Duydum: \(assistant.lastHeard)").font(.caption2).foregroundColor(.gray)
