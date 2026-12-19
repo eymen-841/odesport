@@ -28,7 +28,9 @@ jobs:
       - name: Create Payload
         run: |
           mkdir -p Payload
-          cp -r build/Release-iphoneos/ODESport.app Payload/
+          APP=$(find build -name "ODESport.app" | head -n 1)
+          echo "Found app at $APP"
+          cp -r "$APP" Payload/
           cd Payload && zip -r ../ODESport.ipa . && cd ..
       - name: Upload IPA
         uses: actions/upload-artifact@v4
