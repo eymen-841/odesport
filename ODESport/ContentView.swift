@@ -305,18 +305,12 @@ class MusicManager: ObservableObject {
 // ---------- KAMERA ----------
 class CameraManager: ObservableObject { @Published var isOpen = false; func open() { isOpen = true }; func close() { isOpen = false } }
 struct CameraView: View { var body: some View { CameraPreview().ignoresSafeArea() } }
-struct CameraPreview: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIView {
-        let v = UIView(); let s = AVCaptureSession(); s.sessionPreset = .high
-        guard let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-              let inp = try? AVCaptureDeviceInput(device: dev) else { return v }
-        s.addInput(inp); let l = AVCaptureVideoPreviewLayer(session: s); l.videoGravity = .resizeAspectFill; l.frame = UIScreen.main.bounds; v.layer.addSublayer(l)
-        context.coordinator.session = s
-        DispatchQueue.global().async { s.startRunning() }; return v
+struct CameraPreview: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        return v
     }
-    func updateUIView(_ uiView: UIView, context: Context) {}
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    class Coordinator { var session: AVCaptureSession?; deinit { session?.stopRunning() } }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
 // ---------- SEFER ----------
