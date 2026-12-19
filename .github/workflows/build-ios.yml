@@ -9,9 +9,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Patch project for iOS
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           python3 -c "
-          import pathlib
+          import pathlib, os
           p = pathlib.Path('ODESport.xcodeproj/project.pbxproj')
           t = p.read_text()
           t = t.replace('buildSettings = {', 'buildSettings = { SUPPORTED_PLATFORMS = iphoneos; SDKROOT = iphoneos; TARGETED_DEVICE_FAMILY = \"1,2\"; IPHONEOS_DEPLOYMENT_TARGET = 17.0;')
@@ -19,8 +21,11 @@ jobs:
           s = pathlib.Path('ODESport/ContentView.swift')
           c = s.read_text()
           c = c.replace('NSView', 'UIView')
+          key = os.environ.get('GEMINI_API_KEY', '')
+          c = c.replace('private let geminiApiKey = \"\"', f'private let geminiApiKey = \"{key}\"')
+          c = c.replace('geminiApiKey = \"\"', f'geminiApiKey = \"{key}\"')
           s.write_text(c)
-          print('patched')
+          print('patched, key injected:', len(key) > 0)
           "
       - name: Build for iOS
         run: |
