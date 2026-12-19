@@ -25,7 +25,6 @@ struct VehicleData {
     var frenRaw = 0
     var fren = "BIRAKILI"
     var connected = false
-    // Android elmhepsi'den eklenenler
     var gear = "P/N"
     var klima = "OFF"
     var disSicaklik = 0
@@ -47,9 +46,7 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private var notifyChar: CBCharacteristic?
     private var buffer = ""
     private var polling = false
-
     override init() { super.init(); central = CBCentralManager(delegate: self, queue: nil) }
-
     func startScan() {
         guard central.state == .poweredOn else { status = "Bluetooth kapalı"; return }
         foundDevices.removeAll()
@@ -189,59 +186,76 @@ class AIAssistant: NSObject, ObservableObject {
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "tr-TR"))
     private var audioEngine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
+
+    // DUZELTME - SES: Hem dinleme hem konusma icin playAndRecord + hoparlor
+    private func setupAudioForSpeech() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
+        try? session.setActive(true)
+    }
     func speak(_ text: String) {
-        let u = AVSpeechUtterance(string: text); u.voice = AVSpeechSynthesisVoice(language: "tr-TR"); u.rate = 0.52
-        synth.speak(u); DispatchQueue.main.async { self.lastAnswer = text }
+        setupAudioForSpeech()
+        // Eski konusma varsa kes, ust uste binmesin
+        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        let u = AVSpeechUtterance(string: text)
+        u.voice = AVSpeechSynthesisVoice(language: "tr-TR")
+        u.rate = 0.52
+        u.volume = 1.0
+        synth.speak(u)
+        DispatchQueue.main.async { self.lastAnswer = text }
     }
     func listen() {
-    guard !isListening else { return }
-    isListening = true
-    SFSpeechRecognizer.requestAuthorization { _ in }
-    AVAudioSession.sharedInstance().requestRecordPermission { _ in }
-    audioEngine.stop()
-    audioEngine.inputNode.removeTap(onBus: 0)
-    request = nil
-    let session = AVAudioSession.sharedInstance()
-    try? session.setCategory(.record, mode: .measurement, options: .duckOthers)
-    try? session.setActive(true, options: .notifyOthersOnDeactivation)
-    audioEngine = AVAudioEngine()
-    request = SFSpeechAudioBufferRecognitionRequest()
-    guard let req = request else { isListening = false; return }
-    req.shouldReportPartialResults = true
-    let input = audioEngine.inputNode
-    let format = input.outputFormat(forBus: 0)
-    input.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in req.append(buf) }
-    try? audioEngine.start()
-    var lastText = ""
-    var silenceTimer: Timer?
-    func finish(with text: String) {
-        silenceTimer?.invalidate()
-        self.isListening = false
-        self.audioEngine.stop()
-        input.removeTap(onBus: 0)
-        self.request = nil
-        if !text.isEmpty {
-            self.lastHeard = text
-            self.handleCommand(text)
-        } else {
-            self.speak("Sinan, seni duyamadim, tekrar soyler misin?")
-        }
-    }
-    recognizer?.recognitionTask(with: req) { res, error in
-        if let t = res?.bestTranscription.formattedString, !t.isEmpty {
-            lastText = t
+        guard !isListening else { return }
+        isListening = true
+        // Konusma bitmeden dinlemeye baslama, sesi kesmesin
+        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        SFSpeechRecognizer.requestAuthorization { _ in }
+        AVAudioSession.sharedInstance().requestRecordPermission { _ in }
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
+        request = nil
+        let session = AVAudioSession.sharedInstance()
+        // DUZELTME: Eskiden .record idi, ses hoparlore donmuyordu. Simdi playAndRecord
+        try? session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
+        try? session.setActive(true, options: .notifyOthersOnDeactivation)
+        audioEngine = AVAudioEngine()
+        request = SFSpeechAudioBufferRecognitionRequest()
+        guard let req = request else { isListening = false; return }
+        req.shouldReportPartialResults = true
+        let input = audioEngine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in req.append(buf) }
+        try? audioEngine.start()
+        var lastText = ""
+        var silenceTimer: Timer?
+        func finish(with text: String) {
             silenceTimer?.invalidate()
-            silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { _ in
-                finish(with: lastText)
+            self.isListening = false
+            self.audioEngine.stop()
+            input.removeTap(onBus: 0)
+            self.request = nil
+            if !text.isEmpty {
+                self.lastHeard = text
+                self.handleCommand(text)
+            } else {
+                self.speak("Sinan, seni duyamadim, tekrar soyler misin?")
             }
         }
-        if res?.isFinal == true { finish(with: lastText) }
-        if error != nil { finish(with: lastText) }
+        recognizer?.recognitionTask(with: req) { res, error in
+            if let t = res?.bestTranscription.formattedString, !t.isEmpty {
+                lastText = t
+                silenceTimer?.invalidate()
+                silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { _ in
+                    finish(with: lastText)
+                }
+            }
+            if res?.isFinal == true { finish(with: lastText) }
+            if error != nil { finish(with: lastText) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+            if self.isListening { finish(with: lastText) }
+        }
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-        if self.isListening { finish(with: lastText) }
-    }
-}
     func handleCommand(_ text: String) {   let t = text.lowercased()
         if t.contains("müzik") || t.contains("şarkı") || t.contains("çal") {
             var q = t.replacingOccurrences(of: "çal", with: "").trimmingCharacters(in: .whitespaces)
@@ -259,7 +273,6 @@ class AIAssistant: NSObject, ObservableObject {
         let connected = v?.connected ?? false
         let vehicleText = connected ? "[Arac verisi: devir \(v?.rpm ?? 0), hiz \(v?.speed ?? 0), hararet \(v?.coolant ?? 0), voltaj \(v?.voltage ?? 0), fren \(v?.fren ?? ""), yakit %\(Int(v?.fuelLevel ?? 0)), vites \(v?.gear ?? ""), klima \(v?.klima ?? "")]" : "[Arac verisi yok, baglanti yok. Aracin su anki degerini sorarsa goremedigini soyle, deger uydurma.]"
         let fullPrompt = text + " " + vehicleText
-        // DUZELTME: Android ile ayni model -> gemini-3.5-flash-lite
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanKey.isEmpty {
             speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli.")
@@ -311,7 +324,6 @@ struct ContentView: View {
     @State private var showMail = false
     @State private var showDevices = false
     @State private var showFrenAnaliz = false
-
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -327,7 +339,6 @@ struct ContentView: View {
                 TopStat(title: "YAKIT", value: "%\(Int(ble.vehicle.fuelLevel))")
                 TopStat(title: "SOĞUTMA", value: "\(ble.vehicle.coolant)°")
             }.padding(8).background(Color(red: 0.08, green: 0.13, blue: 0.25))
-
             TabView(selection: $selectedTab) {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
@@ -391,11 +402,9 @@ struct ContentView: View {
         }
     }
 }
-
 struct TopStat: View { var title: String; var value: String; var body: some View { VStack { Text(title).font(.caption2).foregroundColor(.gray); Text(value).bold().foregroundColor(.white) } } }
 struct Card: View { var title: String; var value: String; var unit: String; var isAlert = false; var body: some View { VStack { Text(title).font(.caption2).foregroundColor(.gray); Text(value).font(.title2).bold().foregroundColor(isAlert ? .red : .white); Text(unit).font(.caption).foregroundColor(.gray) }.frame(maxWidth: .infinity).padding().background(Color(red: 0.1, green: 0.16, blue: 0.3)).cornerRadius(12) } }
 struct AssistantPanel: View { @ObservedObject var assistant: AIAssistant; var body: some View { VStack { Text("Asistan").font(.title2).bold(); Text(assistant.lastHeard).padding(); Text(assistant.lastAnswer).padding(); Button("🎤 Konuş") { assistant.listen() }.buttonStyle(.borderedProminent) } } }
 struct MapViewWrapper: View { var body: some View { Text("Harita - Konum izni ver").padding() } }
-
 @main
 struct ODESportApp: App { var body: some Scene { WindowGroup { ContentView() } } }
