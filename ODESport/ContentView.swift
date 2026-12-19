@@ -248,7 +248,8 @@ class AIAssistant: NSObject, ObservableObject {
         if self.isListening { finish(with: lastText) }
     }
 }
-        let t = text.lowercased()
+    
+    func handleCommand(_ text: String) {   let t = text.lowercased()
         if t.contains("müzik") || t.contains("şarkı") || t.contains("çal") {
             var q = t.replacingOccurrences(of: "çal", with: "").trimmingCharacters(in: .whitespaces)
             if q.isEmpty { q = "müzik" }
