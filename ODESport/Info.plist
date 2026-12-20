@@ -25,7 +25,9 @@
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>ELM327 OBD cihazina baglanmak icin Bluetooth gerekli</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Haritada konumunu gostermek icin konum gerekli</string>
+	<string>Haritada konumunu gostermek, rota hesaplamak ve en yakin benzinciyi bulmak icin konumun gerekli</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Surus sirasinda harita ve rota icin konumun gerekli</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Sesli komut icin mikrofon gerekli</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
