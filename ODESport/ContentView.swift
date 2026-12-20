@@ -1,6 +1,5 @@
 // ODESport - iPhone Tam Surum - JFIND JF327
-// ADIM 7 FIX - Polling sirali + Ham degerler + Donma fix
-// ADIM 6 + ADIM 7 korundu
+// ADIM 7 FIX2 - Crash fix: safeResume + Sirali Polling + Ham degerler
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -55,7 +54,6 @@ struct VehicleData {
     var kompresorRaw = 0
     var mil = false
     var dtcs: [String] = []
-    // FIX: ham degerler
     var gearRaw = 0
     var klimaRaw = 0
 }
@@ -198,7 +196,7 @@ class EmailSender {
     }
 }
 
-// ---------- BLE - FIX: SIRALI POLLING ----------
+// ---------- BLE - FIX2: safeResume crash fix ----------
 class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published var vehicle = VehicleData()
     @Published var status = "Bağlı değil"
@@ -216,6 +214,12 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private var polling = false
     private var lastPacketTime = Date.distantPast
     private var waitContinuation: CheckedContinuation<String, Never>?
+    // FIX2: Crash onleyici - continuation 2 kere devam ettirilemez, kilitli guvenli devam
+    private let contLock = NSLock()
+    private func safeResume(_ s: String) {
+        contLock.lock(); defer { contLock.unlock() }
+        if let c = waitContinuation { waitContinuation = nil; c.resume(returning: s) }
+    }
     var onValetAlert: ((String) -> Void)?
     var onVehicleUpdate: ((VehicleData) -> Void)?
     override init() { super.init(); central = CBCentralManager(delegate: self, queue: nil) }
@@ -252,11 +256,11 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
             let packet = String(buffer[..<idx]); buffer = String(buffer[buffer.index(after: idx)...])
             let up = packet.uppercased()
             if up.contains("NO DATA") || up.contains("SEARCHING") || up.contains("UNABLE") {
-                if let cont = waitContinuation { waitContinuation = nil; cont.resume(returning: packet) }
+                safeResume(packet)
                 continue
             }
             DispatchQueue.main.async { self.lastRaw = packet.trimmingCharacters(in: .whitespacesAndNewlines); self.packetCount += 1 }
-            if let cont = waitContinuation { waitContinuation = nil; cont.resume(returning: packet) }
+            safeResume(packet)
             parseResponse(packet)
         }
         if buffer.count > 4096 { buffer = "" }
@@ -268,8 +272,8 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private func sendAndWait(_ cmd: String, timeoutMs: Int = 2000) async -> String {
         sendRaw(cmd)
         return await withCheckedContinuation { cont in
-            waitContinuation = cont
-            Task { try? await Task.sleep(nanoseconds: UInt64(timeoutMs) * 1_000_000); if let c = waitContinuation { waitContinuation = nil; c.resume(returning: "") } }
+            contLock.lock(); waitContinuation = cont; contLock.unlock()
+            Task { try? await Task.sleep(nanoseconds: UInt64(timeoutMs) * 1_000_000); self.safeResume("") }
         }
     }
     private func send(_ cmd: String) async { sendRaw(cmd); try? await Task.sleep(nanoseconds: 120_000_000) }
@@ -291,7 +295,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         await MainActor.run { self.status = "ELM327 hazır - veri geliyor"; self.vehicle.connected = true }
         startPolling()
     }
-    // FIX: Sirali polling - cevap bekle, sonra diger komut. Donma biter.
     private func startPolling() {
         guard !polling else { return }; polling = true
         Task {
@@ -346,11 +349,9 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         if clean.isEmpty || clean.contains("NODATA") || clean.contains("SEARCHING") || clean.contains("UNABLE") || clean.contains("STOPPED") || clean.contains("7F") { return }
         if clean.hasPrefix("43") { parseDTC(resp); return }
         DispatchQueue.main.async { self.vehicle.updatedAt = Date() }
-        // FIX: 621101 - klima + fren, ham deger de saklaniyor
         if let r = clean.range(of: "621101") { let t = String(clean[r.upperBound...]); if t.count >= 2 { let raw = self.hv(t, 0); DispatchQueue.main.async { self.vehicle.frenRaw = raw; self.vehicle.klimaRaw = raw; self.vehicle.klima = (raw & 1) == 1 ? "ON" : "OFF"; self.vehicle.fren = (raw & 2) == 2 ? "BASILI" : "BIRAKILI" } } }
         if let r = clean.range(of: "621103") { let t = String(clean[r.upperBound...]); if t.count >= 2 { let raw = self.hv(t, 0); DispatchQueue.main.async { self.vehicle.kompresorRaw = raw; self.vehicle.kompresor = (raw & 1) == 1 ? "ON" : "OFF" } } }
         if let r = clean.range(of: "6216C1") { let t = String(clean[r.upperBound...]); if t.count >= 4 { let rawPct = Double(self.hv(t, 0) * 256 + self.hv(t, 2)) / 256.0; DispatchQueue.main.async { if self.vehicle.fuelRawPct < 0 { self.vehicle.fuelRawPct = rawPct } else { self.vehicle.fuelRawPct = self.vehicle.fuelRawPct * 0.8 + rawPct * 0.2 }; self.vehicle.fuelLevel = self.vehicle.fuelRawPct; self.vehicle.fuelLiters = self.vehicle.fuelLevel / 100 * 55; self.vehicle.rangeKm = Int(self.vehicle.fuelLiters / 9 * 100) } } }
-        // FIX: Vites ham deger gosteriliyor, ? (sayi) seklinde
         if let r = clean.range(of: "6211B6") { let t = String(clean[r.upperBound...]); if t.count >= 2 { let g = self.hv(t, 0); DispatchQueue.main.async { self.vehicle.gearRaw = g; let gs = g == 128 ? "P/N" : g == 1 ? "R" : g == 16 ? "D" : g == 4 ? "2" : g == 2 ? "1" : "?(\(g))"; self.vehicle.gear = gs } } }
         if let r = clean.range(of: "410C") { let t = String(clean[r.upperBound...]); if t.count >= 4 { DispatchQueue.main.async { self.vehicle.rpm = (self.hv(t,0)*256+self.hv(t,2))/4 } } }
         if let r = clean.range(of: "410D") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.speed = self.hv(t,0) } } }
