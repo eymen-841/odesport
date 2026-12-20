@@ -1,5 +1,4 @@
 // ODESport - iPhone Tam Sürüm - JFIND JF327
-// Android elmhepsi + server mantığının iPhone karşılığı
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -175,6 +174,27 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     }
 }
 
+// ---------- KONUM - HARITA DUZELTMESI ----------
+class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published var region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 41.0082, longitude: 28.9784), span: MKCoordinateSpan(latitudeDelta: 0.05, longitudeDelta: 0.05))
+    let manager = CLLocationManager()
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.requestWhenInUseAuthorization()
+        manager.startUpdatingLocation()
+    }
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        if let loc = locations.last { DispatchQueue.main.async { self.region.center = loc.coordinate } }
+    }
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways {
+            manager.startUpdatingLocation()
+        }
+    }
+}
+
 // ---------- ASİSTAN ----------
 class AIAssistant: NSObject, ObservableObject {
     @Published var isListening = false
@@ -186,16 +206,12 @@ class AIAssistant: NSObject, ObservableObject {
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "tr-TR"))
     private var audioEngine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
-
-    // DUZELTME - SES: Hem dinleme hem konusma icin playAndRecord + hoparlor
-    private func setupAudioForSpeech() {
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private var isFinishing = false
+    func speak(_ text: String) {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
         try? session.setActive(true)
-    }
-    func speak(_ text: String) {
-        setupAudioForSpeech()
-        // Eski konusma varsa kes, ust uste binmesin
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         let u = AVSpeechUtterance(string: text)
         u.voice = AVSpeechSynthesisVoice(language: "tr-TR")
@@ -207,15 +223,16 @@ class AIAssistant: NSObject, ObservableObject {
     func listen() {
         guard !isListening else { return }
         isListening = true
-        // Konusma bitmeden dinlemeye baslama, sesi kesmesin
+        isFinishing = false
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
-        SFSpeechRecognizer.requestAuthorization { _ in }
-        AVAudioSession.sharedInstance().requestRecordPermission { _ in }
+        recognitionTask?.cancel()
+        recognitionTask = nil
         audioEngine.stop()
         audioEngine.inputNode.removeTap(onBus: 0)
         request = nil
+        SFSpeechRecognizer.requestAuthorization { _ in }
+        AVAudioSession.sharedInstance().requestRecordPermission { _ in }
         let session = AVAudioSession.sharedInstance()
-        // DUZELTME: Eskiden .record idi, ses hoparlore donmuyordu. Simdi playAndRecord
         try? session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
         try? session.setActive(true, options: .notifyOthersOnDeactivation)
         audioEngine = AVAudioEngine()
@@ -225,28 +242,35 @@ class AIAssistant: NSObject, ObservableObject {
         let input = audioEngine.inputNode
         let format = input.outputFormat(forBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in req.append(buf) }
-        try? audioEngine.start()
+        do { try audioEngine.start() } catch { isListening = false; return }
         var lastText = ""
         var silenceTimer: Timer?
         func finish(with text: String) {
-            silenceTimer?.invalidate()
-            self.isListening = false
-            self.audioEngine.stop()
-            input.removeTap(onBus: 0)
-            self.request = nil
-            if !text.isEmpty {
-                self.lastHeard = text
-                self.handleCommand(text)
-            } else {
-                self.speak("Sinan, seni duyamadim, tekrar soyler misin?")
+            guard !self.isFinishing else { return }
+            self.isFinishing = true
+            DispatchQueue.main.async {
+                silenceTimer?.invalidate()
+                self.isListening = false
+                self.recognitionTask?.cancel()
+                self.recognitionTask = nil
+                self.audioEngine.stop()
+                input.removeTap(onBus: 0)
+                self.request?.endAudio()
+                self.request = nil
+                if !text.isEmpty {
+                    self.lastHeard = text
+                    self.handleCommand(text)
+                } else {
+                    self.speak("Sinan, seni duyamadim, tekrar soyler misin?")
+                }
             }
         }
-        recognizer?.recognitionTask(with: req) { res, error in
+        recognitionTask = recognizer?.recognitionTask(with: req) { res, error in
             if let t = res?.bestTranscription.formattedString, !t.isEmpty {
                 lastText = t
-                silenceTimer?.invalidate()
-                silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { _ in
-                    finish(with: lastText)
+                DispatchQueue.main.async {
+                    silenceTimer?.invalidate()
+                    silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { _ in finish(with: lastText) }
                 }
             }
             if res?.isFinal == true { finish(with: lastText) }
@@ -256,7 +280,8 @@ class AIAssistant: NSObject, ObservableObject {
             if self.isListening { finish(with: lastText) }
         }
     }
-    func handleCommand(_ text: String) {   let t = text.lowercased()
+    func handleCommand(_ text: String) {
+        let t = text.lowercased()
         if t.contains("müzik") || t.contains("şarkı") || t.contains("çal") {
             var q = t.replacingOccurrences(of: "çal", with: "").trimmingCharacters(in: .whitespaces)
             if q.isEmpty { q = "müzik" }
@@ -274,10 +299,7 @@ class AIAssistant: NSObject, ObservableObject {
         let vehicleText = connected ? "[Arac verisi: devir \(v?.rpm ?? 0), hiz \(v?.speed ?? 0), hararet \(v?.coolant ?? 0), voltaj \(v?.voltage ?? 0), fren \(v?.fren ?? ""), yakit %\(Int(v?.fuelLevel ?? 0)), vites \(v?.gear ?? ""), klima \(v?.klima ?? "")]" : "[Arac verisi yok, baglanti yok. Aracin su anki degerini sorarsa goremedigini soyle, deger uydurma.]"
         let fullPrompt = text + " " + vehicleText
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleanKey.isEmpty {
-            speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli.")
-            return
-        }
+        if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(cleanKey)") else { speak("Anahtar hatası var."); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
@@ -288,19 +310,14 @@ class AIAssistant: NSObject, ObservableObject {
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         speak("Bakıyorum Sinan...")
         URLSession.shared.dataTask(with: req) { data, response, error in
-            if let error = error {
-                DispatchQueue.main.async { self.speak("Bağlantı hatası: \(error.localizedDescription)") }
-                return
-            }
+            if let error = error { DispatchQueue.main.async { self.speak("Bağlantı hatası: \(error.localizedDescription)") }; return }
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                 let errText = String(data: data ?? Data(), encoding: .utf8) ?? "bilinmeyen hata"
-                DispatchQueue.main.async { self.speak("Gemini hatası \(http.statusCode): \(errText.prefix(400))") }
-                return
+                DispatchQueue.main.async { self.speak("Gemini hatası \(http.statusCode): \(errText.prefix(400))") }; return
             }
             guard let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cands = json["candidates"] as? [[String: Any]], let content = cands.first?["content"] as? [String: Any], let parts = content["parts"] as? [[String: Any]], let answer = parts.first?["text"] as? String else {
                 let errText = String(data: data ?? Data(), encoding: .utf8) ?? "bilinmeyen hata"
-                DispatchQueue.main.async { self.speak("Hata: \(errText.prefix(300))") }
-                return
+                DispatchQueue.main.async { self.speak("Hata: \(errText.prefix(300))") }; return
             }
             DispatchQueue.main.async { self.speak(answer) }
         }.resume()
@@ -319,6 +336,7 @@ struct CameraView: UIViewControllerRepresentable {
 struct ContentView: View {
     @StateObject var ble = BLEManager()
     @StateObject var assistant = AIAssistant()
+    @StateObject var location = LocationManager()
     @State private var selectedTab = 0
     @State private var showCamera = false
     @State private var showMail = false
@@ -367,7 +385,7 @@ struct ContentView: View {
                         }
                     }
                 }.tabItem { Label("Genel", systemImage: "gauge.with.dots.needle") }.tag(0)
-                MapViewWrapper().tabItem { Label("Harita", systemImage: "map") }.tag(1)
+                MapViewWrapper(location: location).tabItem { Label("Harita", systemImage: "map") }.tag(1)
                 VStack { Text("Fren Analizi").font(.title2).bold(); Text("Fren: \(ble.vehicle.fren) (raw: \(ble.vehicle.frenRaw))"); Button("Fren Analizi Yap") { showFrenAnaliz = true } }.tabItem { Label("Motor", systemImage: "engine.combustion") }.tag(2)
                 AssistantPanel(assistant: assistant).tabItem { Label("Asistan", systemImage: "mic") }.tag(3)
                 VStack(spacing: 16) {
@@ -405,6 +423,11 @@ struct ContentView: View {
 struct TopStat: View { var title: String; var value: String; var body: some View { VStack { Text(title).font(.caption2).foregroundColor(.gray); Text(value).bold().foregroundColor(.white) } } }
 struct Card: View { var title: String; var value: String; var unit: String; var isAlert = false; var body: some View { VStack { Text(title).font(.caption2).foregroundColor(.gray); Text(value).font(.title2).bold().foregroundColor(isAlert ? .red : .white); Text(unit).font(.caption).foregroundColor(.gray) }.frame(maxWidth: .infinity).padding().background(Color(red: 0.1, green: 0.16, blue: 0.3)).cornerRadius(12) } }
 struct AssistantPanel: View { @ObservedObject var assistant: AIAssistant; var body: some View { VStack { Text("Asistan").font(.title2).bold(); Text(assistant.lastHeard).padding(); Text(assistant.lastAnswer).padding(); Button("🎤 Konuş") { assistant.listen() }.buttonStyle(.borderedProminent) } } }
-struct MapViewWrapper: View { var body: some View { Text("Harita - Konum izni ver").padding() } }
+struct MapViewWrapper: View {
+    @ObservedObject var location: LocationManager
+    var body: some View {
+        Map(coordinateRegion: $location.region, showsUserLocation: true).ignoresSafeArea()
+    }
+}
 @main
 struct ODESportApp: App { var body: some Scene { WindowGroup { ContentView() } } }
