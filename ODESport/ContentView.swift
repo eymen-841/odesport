@@ -84,7 +84,7 @@ class DriveLogger: ObservableObject {
     }
 }
 
-// ---------- DIREKT MAIL - Android'deki gibi, ekran acilmaz ----------
+// ---------- DIREKT MAIL ----------
 class EmailSender {
     static func send(to gmail: String, appPassword: String, csv: String, completion: @escaping (Bool, String) -> Void) {
         guard !gmail.isEmpty, !appPassword.isEmpty else {
@@ -293,7 +293,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 }
 
-// ---------- ASİSTAN ----------
+// ---------- ASİSTAN - KAMERA + SEKME + MIKROFON KAPAT ----------
 class AIAssistant: NSObject, ObservableObject {
     @Published var isListening = false
     @Published var lastHeard = ""
@@ -308,6 +308,7 @@ class AIAssistant: NSObject, ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var isFinishing = false
+    private var silenceTimer: Timer?
     func speak(_ text: String) {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
@@ -319,6 +320,23 @@ class AIAssistant: NSObject, ObservableObject {
         u.volume = 1.0
         synth.speak(u)
         DispatchQueue.main.async { self.lastAnswer = text }
+    }
+    // Mikrofonu elle veya sesli kapat
+    func stopListening(speakText: Bool = true) {
+        guard isListening else { return }
+        isFinishing = true
+        DispatchQueue.main.async {
+            self.silenceTimer?.invalidate()
+            self.isListening = false
+            self.recognitionTask?.cancel(); self.recognitionTask = nil
+            self.audioEngine.stop()
+            self.audioEngine.inputNode.removeTap(onBus: 0)
+            self.request?.endAudio(); self.request = nil
+            if speakText { self.speak("Mikrofon kapatıldı Sinan.") }
+        }
+    }
+    func toggleMic() {
+        if isListening { stopListening() } else { listen() }
     }
     func listen() {
         guard !isListening else { return }
@@ -341,12 +359,11 @@ class AIAssistant: NSObject, ObservableObject {
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in req.append(buf) }
         do { try audioEngine.start() } catch { isListening = false; return }
         var lastText = ""
-        var silenceTimer: Timer?
         func finish(with text: String) {
             guard !self.isFinishing else { return }
             self.isFinishing = true
             DispatchQueue.main.async {
-                silenceTimer?.invalidate()
+                self.silenceTimer?.invalidate()
                 self.isListening = false
                 self.recognitionTask?.cancel(); self.recognitionTask = nil
                 self.audioEngine.stop(); input.removeTap(onBus: 0)
@@ -358,27 +375,44 @@ class AIAssistant: NSObject, ObservableObject {
         recognitionTask = recognizer?.recognitionTask(with: req) { res, error in
             if let t = res?.bestTranscription.formattedString, !t.isEmpty {
                 lastText = t
+                // MIKROFONU KAPAT komutu aninda yakalanir, beklemez
+                let low = t.lowercased()
+                if low.contains("mikrofonu kapat") || low.contains("mikrofon kapat") || low.contains("dinlemeyi durdur") || low.contains("dinlemeyi kapat") || low.contains("sus") {
+                    self.stopListening(speakText: true)
+                    return
+                }
                 DispatchQueue.main.async {
-                    silenceTimer?.invalidate()
-                    silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { _ in finish(with: lastText) }
+                    self.silenceTimer?.invalidate()
+                    self.silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { _ in finish(with: lastText) }
                 }
             }
             if res?.isFinal == true { finish(with: lastText) }
             if error != nil { finish(with: lastText) }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { if self.isListening { finish(with: lastText) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { if self.isListening { finish(with: lastText) } }
     }
     func handleCommand(_ text: String) {
         let t = text.lowercased()
+        // MIKROFON KAPAT - en once
+        if t.contains("mikrofonu kapat") || t.contains("mikrofon kapat") || t.contains("dinlemeyi") { speak("Mikrofon kapatıldı Sinan."); return }
+        // SEKMELER - Gemini'ye gitmeden once, hepsi burada
+        if t.contains("genel") && (t.contains("sekme") || t.contains("geç") || t.contains("aç")) { onTool?("showTab", ["index": 0]); speak("Genel sekmesine geçiyorum."); return }
+        if t.contains("harita") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 1]); speak("Harita açılıyor."); return }
+        if t.contains("motor") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 2]); speak("Motor sekmesine geçiyorum."); return }
+        if t.contains("asistan") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 3]); speak("Asistan sekmesine geçiyorum."); return }
+        if t.contains("ayar") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 4]); speak("Ayarlar sekmesine geçiyorum."); return }
+        if t.contains("harita") { onTool?("showTab", ["index": 1]); speak("Harita açılıyor."); return }
+        // KAMERA
+        if t.contains("kamera") && t.contains("aç") { onTool?("openCamera", [:]); speak("Kamera açıldı."); return }
+        if t.contains("kamera") && t.contains("kapat") { onTool?("closeCamera", [:]); speak("Kamera kapatıldı."); return }
+        if t.contains("kamera") { onTool?("openCamera", [:]); speak("Kamera açıldı."); return }
+        // MUZIK
         if t.contains("müzik") || t.contains("şarkı") || t.contains("çal") {
             var q = t.replacingOccurrences(of: "çal", with: "").trimmingCharacters(in: .whitespaces)
             if q.isEmpty { q = "müzik" }
             onTool?("playMusic", ["query": q]); speak("\(q) YouTube'da açılıyor."); return
         }
         if t.contains("müziği durdur") || t.contains("müziği kapat") { onTool?("stopMusic", [:]); speak("Müzik durduruldu."); return }
-        if t.contains("kamera") && t.contains("aç") { onTool?("openCamera", [:]); speak("Kamera açıldı."); return }
-        if t.contains("kamera") && t.contains("kapat") { onTool?("closeCamera", [:]); speak("Kamera kapatıldı."); return }
-        if t.contains("harita") { onTool?("showMap", [:]); speak("Harita açılıyor."); return }
         if t.contains("sürüş") && t.contains("kaydet") { onTool?("saveDrive", [:]); speak("Sürüş kaydedildi."); return }
         if t.contains("e-mail") || t.contains("email") || t.contains("mail") || t.contains("e posta") { onTool?("sendMailDirect", [:]); speak("Sürüşün mailine gönderiliyor Sinan..."); return }
         askGemini(text)
@@ -502,6 +536,7 @@ struct ContentView: View {
                         Text(mailStatus).font(.caption)
                         Text("Kayıtlı Sürüş: \(logger.drives.count)").font(.caption)
                         Button("Kamerayı Aç") { showCamera = true }
+                        Button("Kamerayı Kapat") { showCamera = false }
                         Text("Cihaz: JFIND JF327").font(.caption)
                         Text(ble.status).font(.caption)
                     }.padding()
@@ -510,7 +545,7 @@ struct ContentView: View {
             VStack {
                 Text("ODESPORT ASİSTAN - \(assistant.lastAnswer.isEmpty ? "HAZIR" : assistant.lastAnswer)").font(.caption).foregroundColor(.white)
                 Text("Duydum: \(assistant.lastHeard)").font(.caption2).foregroundColor(.gray)
-                Button(action: { assistant.listen() }) {
+                Button(action: { assistant.toggleMic() }) {
                     Image(systemName: assistant.isListening ? "mic.fill" : "mic").font(.title).foregroundColor(.white).padding(16).background(assistant.isListening ? Color.red : Color.blue).clipShape(Circle())
                 }
             }.padding().background(Color(red: 0.05, green: 0.1, blue: 0.2))
@@ -524,6 +559,9 @@ struct ContentView: View {
                 }
                 if tool == "openCamera" { showCamera = true }
                 if tool == "closeCamera" { showCamera = false }
+                if tool == "showTab" {
+                    if let idx = params["index"] as? Int { selectedTab = idx }
+                }
                 if tool == "showMap" { selectedTab = 1 }
                 if tool == "saveDrive" { logger.saveDrive(ble.vehicle) }
                 if tool == "sendMailDirect" {
@@ -545,7 +583,7 @@ struct ContentView: View {
 }
 struct TopStat: View { var title: String; var value: String; var body: some View { VStack { Text(title).font(.caption2).foregroundColor(.gray); Text(value).bold().foregroundColor(.white) } } }
 struct Card: View { var title: String; var value: String; var unit: String; var isAlert = false; var body: some View { VStack { Text(title).font(.caption2).foregroundColor(.gray); Text(value).font(.title2).bold().foregroundColor(isAlert ? .red : .white); Text(unit).font(.caption).foregroundColor(.gray) }.frame(maxWidth: .infinity).padding().background(Color(red: 0.1, green: 0.16, blue: 0.3)).cornerRadius(12) } }
-struct AssistantPanel: View { @ObservedObject var assistant: AIAssistant; var body: some View { VStack { Text("Asistan").font(.title2).bold(); Text(assistant.lastHeard).padding(); Text(assistant.lastAnswer).padding(); Button("🎤 Konuş") { assistant.listen() }.buttonStyle(.borderedProminent) } } }
+struct AssistantPanel: View { @ObservedObject var assistant: AIAssistant; var body: some View { VStack { Text("Asistan").font(.title2).bold(); Text(assistant.lastHeard).padding(); Text(assistant.lastAnswer).padding(); Button("🎤 Konuş") { assistant.toggleMic() }.buttonStyle(.borderedProminent) } } }
 struct MapViewWrapper: View {
     @ObservedObject var location: LocationManager
     var body: some View {
