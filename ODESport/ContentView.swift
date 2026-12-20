@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Surum - JFIND JF327
-// ADIM 5.1 - Asistan koprusu + NO DATA fix + hizli polling
+// ADIM 5.1 FIX - Asistan koprusu + NO DATA fix + hizli polling
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -99,7 +99,7 @@ class EmailSender {
     }
 }
 
-// ---------- BLE - ADIM 5.1 ----------
+// ---------- BLE - ADIM 5.1 FIX ----------
 class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published var vehicle = VehicleData()
     @Published var status = "Bağlı değil"
@@ -149,7 +149,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         while let idx = buffer.firstIndex(of: ">") {
             let packet = String(buffer[..<idx]); buffer = String(buffer[buffer.index(after: idx)...])
             let up = packet.uppercased()
-            // ADIM 5.1 FIX: NO DATA gelirse HAM VERI'yi bozma, son guzel veride kal
             if up.contains("NO DATA") || up.contains("SEARCHING") || up.contains("UNABLE") {
                 if let cont = waitContinuation { waitContinuation = nil; cont.resume(returning: packet) }
                 continue
@@ -200,7 +199,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private func startPolling() {
         guard !polling else { return }; polling = true
         Task {
-            // ADIM 5.1: Hizli PID'ler her tur, yavaslar 4 turda bir. 012F yakit Focus'ta yok, cikarıldı.
             let fast = ["010C","010D","0105"]
             let slow = ["0111","ATRV","0104","010F","0110","010E","0106","0107","0146"]
             var i = 0
@@ -251,7 +249,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways { manager.startUpdatingLocation() } }
 }
 
-// ---------- ASISTAN - ADIM 5.1 KOPRU ----------
+// ---------- ASISTAN - ADIM 5.1 FIX KOPRU ----------
 class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false; @Published var lastHeard = ""; @Published var lastAnswer = ""
     var onTool: ((String, [String: Any]) -> Void)?; var getVehicle: (() -> VehicleData)?; var getHistory: (() -> String)?; var getEmailCSV: (() -> String)?; var getEmailSummary: (() -> String)?; var getAnalysis: ((Int) -> String)?
@@ -271,12 +269,15 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         for p in ownPhrases { if low.contains(normalize(p)) { return true } }
         return false
     }
-    // ADIM 5.1 KOPRU - Thermox gibi yerelden oku
+    // ADIM 5.1 FIX: getVehicle optional oldugu icin once ac, sonra cagir. Cümle de 3 parcaya bölündü.
     private func vehicleSummaryText() -> String {
-        guard let v = getVehicle() else { return "" }
+        guard let fn = getVehicle, let v = fn() else { return "" }
         let fresh = v.connected && Date().timeIntervalSince(v.updatedAt) < 30
         if !fresh { return "" }
-        return "Sinan, su anki verilerin: Devir " + String(v.rpm) + ", Hiz " + String(v.speed) + ", Hararet " + String(v.coolant) + " derece, Voltaj " + String(v.voltage) + ", Gaz " + String(Int(v.throttle)) + " yuzde, Motor yuku " + String(Int(v.load)) + " yuzde, Vites " + v.gear + ", Fren " + v.fren + "."
+        let s1 = "Sinan, su anki verilerin: Devir \(v.rpm), Hiz \(v.speed), Hararet \(v.coolant) derece, "
+        let s2 = "Voltaj \(v.voltage), Gaz \(Int(v.throttle)) yuzde, Motor yuku \(Int(v.load)) yuzde, "
+        let s3 = "Vites \(v.gear), Fren \(v.fren)."
+        return s1 + s2 + s3
     }
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { isSpeaking = false; if continuousMode && !userStoppedMic { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.listen() } } }
     func speak(_ text: String) {
@@ -336,7 +337,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         if (t.contains("harita") || t.contains("motor") || t.contains("genel") || t.contains("ayar") || t.contains("asistan")) && t.contains("kapat") { onTool?("showTab", ["index": 0]); speak("Genel sekmeye dönüyorum."); return }
         if t.contains("rota") || t.contains("yol tarifi") || t.contains("navigasyon") || t.contains("nasıl giderim") || t.contains("giderim") { let dest = cleanRouteDestination(text); onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": dest]); speak("rota aciliyor Sinan."); return }
         if t.contains("benzin") || t.contains("benzinci") || t.contains("yakıt al") { onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": "en yakın benzinci"]); speak("En yakın benzinci rota açılıyor."); return }
-        // ADIM 5.1 KOPRU: Verileri okur musun / su anki veriler -> yerelden, Gemini'ye gitme
         if (t.contains("veriler") || t.contains("verimi") || t.contains("verileri")) && (t.contains("oku") || t.contains("söyle") || t.contains("soyle") || t.contains("nedir") || t.contains("ne") || t.contains("anlat") || t.contains("bak")) {
             let s = vehicleSummaryText()
             if s.isEmpty { speak("Sinan, şu an araç verisini göremiyorum. ELM327 bağlantısı yok ya da veri gelmiyor.") } else { speak(s) }
@@ -374,13 +374,14 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let v = getVehicle?(); let fresh = (v?.connected ?? false) && Date().timeIntervalSince(v?.updatedAt ?? Date.distantPast) < 30
         let tLow = text.lowercased(); let asksCar = tLow.contains("analiz") || tLow.contains("veriler") || tLow.contains("şu an") || tLow.contains("su an") || tLow.contains("motorum") || tLow.contains("aracım") || tLow.contains("aracim") || tLow.contains("hararetim") || tLow.contains("devirim") || tLow.contains("çalış") || tLow.contains("görebiliyor") || tLow.contains("gorebiliyor")
         if !fresh && asksCar { speak("Sinan, şu an araç verisini göremiyorum. ELM327 bağlantısı yok ya da veri gelmiyor, o yüzden analiz yapamam. Arabada bağlantı kurulunca tekrar sor."); return }
-        // ADIM 5.1: Gemini'ye de rakamlarla git
         let vehicleText: String
         if fresh {
             let vv = v!
-            vehicleText = "Arac verisi: devir " + String(vv.rpm) + ", hiz " + String(vv.speed) + ", hararet " + String(vv.coolant) + ", voltaj " + String(vv.voltage) + ", gaz " + String(Int(vv.throttle)) + ", yuk " + String(Int(vv.load)) + ", vites " + vv.gear + ", fren " + vv.fren + "."
+            let p1 = "Arac verisi: devir \(vv.rpm), hiz \(vv.speed), hararet \(vv.coolant), "
+            let p2 = "voltaj \(vv.voltage), gaz \(Int(vv.throttle)), yuk \(Int(vv.load)), vites \(vv.gear), fren \(vv.fren)."
+            vehicleText = p1 + p2
         } else { vehicleText = "Arac verisi yok" }
-        let historyText = getHistory?() ?? ""; let isAnalysis = tLow.contains("analiz") || tLow.contains("sürüş") || tLow.contains("gecmis") || tLow.contains("geçmiş")
+        let isAnalysis = tLow.contains("analiz") || tLow.contains("sürüş") || tLow.contains("gecmis") || tLow.contains("geçmiş")
         let fullPrompt = text + " " + vehicleText + (isAnalysis ? " GECMIS SURUSLER" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines); if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
         let models = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite"]; tryNextModel(models, index: 0, fullPrompt: fullPrompt)
