@@ -293,7 +293,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 }
 
-// ---------- ASİSTAN - KAMERA + SEKME + MIKROFON KAPAT ----------
+// ---------- ASİSTAN - KAMERA + SEKME + MIKROFON KAPAT + SICAK SES ----------
 class AIAssistant: NSObject, ObservableObject {
     @Published var isListening = false
     @Published var lastHeard = ""
@@ -309,15 +309,26 @@ class AIAssistant: NSObject, ObservableObject {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var isFinishing = false
     private var silenceTimer: Timer?
+    // DEGISIKLIK 1 - SICAK SES (Android gibi)
     func speak(_ text: String) {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
         try? session.setActive(true)
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
-        let u = AVSpeechUtterance(string: text)
-        u.voice = AVSpeechSynthesisVoice(language: "tr-TR")
-        u.rate = 0.52
+        // Robot gibi tek nefeste okumasin diye nefes payi ekle
+        let warmText = text.replacingOccurrences(of: ". ", with: "., ").replacingOccurrences(of: "! ", with: "!, ").replacingOccurrences(of: "? ", with: "?, ")
+        let u = AVSpeechUtterance(string: warmText)
+        // En kaliteli Turkce sesi sec
+        if let voice = AVSpeechSynthesisVoice.speechVoices().first(where: { $0.language == "tr-TR" && $0.quality == .enhanced }) {
+            u.voice = voice
+        } else {
+            u.voice = AVSpeechSynthesisVoice(language: "tr-TR")
+        }
+        u.rate = 0.47
+        u.pitchMultiplier = 1.08
         u.volume = 1.0
+        u.preUtteranceDelay = 0.15
+        u.postUtteranceDelay = 0.2
         synth.speak(u)
         DispatchQueue.main.async { self.lastAnswer = text }
     }
@@ -375,7 +386,6 @@ class AIAssistant: NSObject, ObservableObject {
         recognitionTask = recognizer?.recognitionTask(with: req) { res, error in
             if let t = res?.bestTranscription.formattedString, !t.isEmpty {
                 lastText = t
-                // MIKROFONU KAPAT komutu aninda yakalanir, beklemez
                 let low = t.lowercased()
                 if low.contains("mikrofonu kapat") || low.contains("mikrofon kapat") || low.contains("dinlemeyi durdur") || low.contains("dinlemeyi kapat") || low.contains("sus") {
                     self.stopListening(speakText: true)
@@ -393,20 +403,16 @@ class AIAssistant: NSObject, ObservableObject {
     }
     func handleCommand(_ text: String) {
         let t = text.lowercased()
-        // MIKROFON KAPAT - en once
         if t.contains("mikrofonu kapat") || t.contains("mikrofon kapat") || t.contains("dinlemeyi") { speak("Mikrofon kapatıldı Sinan."); return }
-        // SEKMELER - Gemini'ye gitmeden once, hepsi burada
         if t.contains("genel") && (t.contains("sekme") || t.contains("geç") || t.contains("aç")) { onTool?("showTab", ["index": 0]); speak("Genel sekmesine geçiyorum."); return }
         if t.contains("harita") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 1]); speak("Harita açılıyor."); return }
         if t.contains("motor") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 2]); speak("Motor sekmesine geçiyorum."); return }
         if t.contains("asistan") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 3]); speak("Asistan sekmesine geçiyorum."); return }
         if t.contains("ayar") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 4]); speak("Ayarlar sekmesine geçiyorum."); return }
         if t.contains("harita") { onTool?("showTab", ["index": 1]); speak("Harita açılıyor."); return }
-        // KAMERA
         if t.contains("kamera") && t.contains("aç") { onTool?("openCamera", [:]); speak("Kamera açıldı."); return }
         if t.contains("kamera") && t.contains("kapat") { onTool?("closeCamera", [:]); speak("Kamera kapatıldı."); return }
         if t.contains("kamera") { onTool?("openCamera", [:]); speak("Kamera açıldı."); return }
-        // MUZIK
         if t.contains("müzik") || t.contains("şarkı") || t.contains("çal") {
             var q = t.replacingOccurrences(of: "çal", with: "").trimmingCharacters(in: .whitespaces)
             if q.isEmpty { q = "müzik" }
@@ -430,7 +436,8 @@ class AIAssistant: NSObject, ObservableObject {
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(cleanKey)") else { speak("Anahtar hatası var."); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
-            "system_instruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Spor tesisi, üyelik, tesis veya Odesport gibi konulardan bahsetme, kendini öyle tanıtma. Kullanıcının sorusuna odaklan, gerektiğinde detaylı açıkla. KRITIK KURAL: Sayisal degerleri SADECE arac verisinden ve gecmis suruslerden al. Veride olmayan bir degeri ASLA tahmin etme veya turetme; yoksa acikca bu veri yok de. Analiz sorusunda trend yorumla: hararet stabil mi, voltaj dusuyor mu, yuksek devir kullanimi var mi?"]]],
+            // DEGISIKLIK 2 - SICAK PROMPT (Android'deki samimiyet)
+            "system_instruction": ["parts": [["text": "Sen Sinan'in yol arkadasi, samimi bir dostusun, abi gibi konus. Kullaniciya Sinan diye hitap et ama her cumleye Sinan diye baslama. Turkce, sicak, dogal, sohbet eder gibi konus. Kisa cumleler kur, madde madde anlatma, anlatir gibi anlat. Arada moral ver: Gayet iyi gidiyorsun, merak etme gibi. Spor tesisi, uyelik, tesis veya Odesport gibi konulardan bahsetme, kendini oyle tanitma. Kullanicinin sorusuna odaklan, gerektiginde detayli acikla. KRITIK KURAL: Sayisal degerleri SADECE arac verisinden ve gecmis suruslerden al. Veride olmayan bir degeri ASLA tahmin etme veya turetme; yoksa acikca bu veri yok de. Analiz sorusunda trend yorumla: hararet stabil mi, voltaj dusuyor mu, yuksek devir kullanimi var mi?"]]],
             "contents": [["parts": [["text": fullPrompt]]]],
             "generationConfig": ["maxOutputTokens": 500]
         ]
