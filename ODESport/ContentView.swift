@@ -5,6 +5,7 @@ import MapKit
 import Speech
 import AVFoundation
 import CoreLocation
+import MessageUI
 
 // --- AYARLAR ---
 let FREN_TERS: Bool = false
@@ -31,6 +32,63 @@ struct VehicleData {
     var ltft: Double = 0
     var fuelLiters: Double = 0
     var rangeKm = 0
+}
+
+// ---------- SURUS KAYDI - 100 SURUS HAFIZASI ----------
+struct DriveRecord: Codable {
+    var date: String
+    var rpm: Int
+    var speed: Int
+    var coolant: Int
+    var voltage: Double
+    var fuelLevel: Double
+    var gear: String
+    var klima: String
+    var load: Double
+    var throttle: Double
+}
+
+class DriveLogger: ObservableObject {
+    @Published var drives: [DriveRecord] = []
+    private let key = "odesport_drives"
+    init() { load() }
+    func load() {
+        if let d = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([DriveRecord].self, from: d) {
+            drives = decoded
+        }
+    }
+    func saveDrive(_ v: VehicleData) {
+        let f = DateFormatter(); f.dateFormat = "dd.MM.yyyy HH:mm"
+        let rec = DriveRecord(date: f.string(from: Date()), rpm: v.rpm, speed: v.speed, coolant: v.coolant, voltage: v.voltage, fuelLevel: v.fuelLevel, gear: v.gear, klima: v.klima, load: v.load, throttle: v.throttle)
+        drives.append(rec)
+        if drives.count > 500 { drives.removeFirst(drives.count - 500) }
+        if let data = try? JSONEncoder().encode(drives) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+    func summaryForAI() -> String {
+        if drives.isEmpty { return "Henuz kayitli surus yok." }
+        let last100 = drives.suffix(100)
+        var s = "Toplam \(drives.count) kayitli surus var. Son \(last100.count) surusun ozeti:\n"
+        for d in last100 {
+            s += "\(d.date) | hararet:\(d.coolant) voltaj:\(String(format: "%.1f", d.voltage)) yakit:%\(Int(d.fuelLevel)) devir:\(d.rpm) hiz:\(d.speed) vites:\(d.gear) yuk:%\(Int(d.load))\n"
+        }
+        // Ortalamalar - yapay zekaya hazir sayi ver
+        let avgCool = last100.map { $0.coolant }.reduce(0, +) / max(1, last100.count)
+        let avgVolt = last100.map { $0.voltage }.reduce(0, +) / Double(max(1, last100.count))
+        let firstVolt = last100.first?.voltage ?? 0
+        let lastVolt = last100.last?.voltage ?? 0
+        s += "ORTALAMA hararet:\(avgCool) ortalama voltaj:\(String(format: "%.2f", avgVolt)) ilk kayit voltaj:\(String(format: "%.2f", firstVolt)) son kayit voltaj:\(String(format: "%.2f", lastVolt))\n"
+        return s
+    }
+    func csvText() -> String {
+        var csv = "tarih,hararet,voltaj,yakit,devir,hiz,vites,klima,yuk,gaz\n"
+        for d in drives {
+            csv += "\(d.date),\(d.coolant),\(d.voltage),\(d.fuelLevel),\(d.rpm),\(d.speed),\(d.gear),\(d.klima),\(d.load),\(d.throttle)\n"
+        }
+        return csv
+    }
 }
 
 // ---------- BLE - JFIND JF327 ----------
@@ -174,7 +232,7 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     }
 }
 
-// ---------- KONUM - HARITA DUZELTMESI ----------
+// ---------- KONUM ----------
 class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 41.0082, longitude: 28.9784), span: MKCoordinateSpan(latitudeDelta: 0.05, longitudeDelta: 0.05))
     let manager = CLLocationManager()
@@ -202,6 +260,7 @@ class AIAssistant: NSObject, ObservableObject {
     @Published var lastAnswer = ""
     var onTool: ((String, [String: Any]) -> Void)?
     var getVehicle: (() -> VehicleData)?
+    var getHistory: (() -> String)?
     private let synth = AVSpeechSynthesizer()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "tr-TR"))
     private var audioEngine = AVAudioEngine()
@@ -291,21 +350,27 @@ class AIAssistant: NSObject, ObservableObject {
         if t.contains("kamera") && t.contains("aç") { onTool?("openCamera", [:]); speak("Kamera açıldı."); return }
         if t.contains("kamera") && t.contains("kapat") { onTool?("closeCamera", [:]); speak("Kamera kapatıldı."); return }
         if t.contains("harita") { onTool?("showMap", [:]); speak("Harita açılıyor."); return }
+        if t.contains("sürüş") && t.contains("kaydet") { onTool?("saveDrive", [:]); speak("Sürüş kaydedildi."); return }
+        if t.contains("e-mail") || t.contains("email") || t.contains("mail") { onTool?("sendMail", [:]); speak("E-mail ekranı açılıyor."); return }
         askGemini(text)
     }
     func askGemini(_ text: String) {
         let v = getVehicle?()
         let connected = v?.connected ?? false
         let vehicleText = connected ? "[Arac verisi: devir \(v?.rpm ?? 0), hiz \(v?.speed ?? 0), hararet \(v?.coolant ?? 0), voltaj \(v?.voltage ?? 0), fren \(v?.fren ?? ""), yakit %\(Int(v?.fuelLevel ?? 0)), vites \(v?.gear ?? ""), klima \(v?.klima ?? "")]" : "[Arac verisi yok, baglanti yok. Aracin su anki degerini sorarsa goremedigini soyle, deger uydurma.]"
-        let fullPrompt = text + " " + vehicleText
+        let historyText = getHistory?() ?? ""
+        // Analiz sorusuysa gecmisi gonder, degilse gonderme
+        let t = text.lowercased()
+        let isAnalysis = t.contains("analiz") || t.contains("son") && t.contains("sürüş") || t.contains("gecmis") || t.contains("geçmiş")
+        let fullPrompt = text + " " + vehicleText + (isAnalysis ? " [GECMIS SURUSLER:\n\(historyText)]" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(cleanKey)") else { speak("Anahtar hatası var."); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
-            "system_instruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Spor tesisi, üyelik, tesis veya Odesport gibi konulardan bahsetme, kendini öyle tanıtma. Kullanıcının sorusuna odaklan, gerektiğinde detaylı açıkla. KRITIK KURAL: Sayisal degerleri SADECE arac verisinden al. Veride olmayan bir degeri ASLA tahmin etme veya turetme; yoksa acikca bu veri yok de."]]],
+            "system_instruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Spor tesisi, üyelik, tesis veya Odesport gibi konulardan bahsetme, kendini öyle tanıtma. Kullanıcının sorusuna odaklan, gerektiğinde detaylı açıkla. KRITIK KURAL: Sayisal degerleri SADECE arac verisinden ve gecmis suruslerden al. Veride olmayan bir degeri ASLA tahmin etme veya turetme; yoksa acikca bu veri yok de. Analiz sorusunda trend yorumla: hararet stabil mi, voltaj dusuyor mu, yuksek devir kullanimi var mi?"]]],
             "contents": [["parts": [["text": fullPrompt]]]],
-            "generationConfig": ["maxOutputTokens": 300]
+            "generationConfig": ["maxOutputTokens": 500]
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         speak("Bakıyorum Sinan...")
@@ -332,11 +397,37 @@ struct CameraView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
 }
 
+// ---------- MAIL ----------
+struct MailView: UIViewControllerRepresentable {
+    var csv: String
+    var onDone: () -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(onDone: onDone) }
+    class Coordinator: NSObject, MFMailComposeViewControllerDelegate {
+        var onDone: () -> Void
+        init(onDone: @escaping () -> Void) { self.onDone = onDone }
+        func mailComposeController(_ controller: MFMailComposeViewController, didFinishWith result: MFMailComposeResult, error: Error?) {
+            controller.dismiss(animated: true); onDone()
+        }
+    }
+    func makeUIViewController(context: Context) -> MFMailComposeViewController {
+        let vc = MFMailComposeViewController()
+        vc.mailComposeDelegate = context.coordinator
+        vc.setSubject("ODESport Surus Kaydi")
+        vc.setMessageBody("Sürüş verilerim ektedir. Toplam kayıt ekli CSV dosyasındadır.", isHTML: false)
+        if let data = csv.data(using: .utf8) {
+            vc.addAttachmentData(data, mimeType: "text/csv", fileName: "odesport_surus.csv")
+        }
+        return vc
+    }
+    func updateUIViewController(_ uiViewController: MFMailComposeViewController, context: Context) {}
+}
+
 // ---------- DASHBOARD ----------
 struct ContentView: View {
     @StateObject var ble = BLEManager()
     @StateObject var assistant = AIAssistant()
     @StateObject var location = LocationManager()
+    @StateObject var logger = DriveLogger()
     @State private var selectedTab = 0
     @State private var showCamera = false
     @State private var showMail = false
@@ -384,12 +475,15 @@ struct ContentView: View {
                             Button(dev.name ?? "İsimsiz") { ble.connect(to: dev); showDevices = false }.buttonStyle(.bordered)
                         }
                     }
+                    Button("Sürüşü Kaydet") { logger.saveDrive(ble.vehicle); assistant.speak("Sürüş kaydedildi Sinan.") }.buttonStyle(.bordered)
+                    Text("Kayıtlı Sürüş: \(logger.drives.count)").font(.caption).foregroundColor(.white)
                 }.tabItem { Label("Genel", systemImage: "gauge.with.dots.needle") }.tag(0)
                 MapViewWrapper(location: location).tabItem { Label("Harita", systemImage: "map") }.tag(1)
                 VStack { Text("Fren Analizi").font(.title2).bold(); Text("Fren: \(ble.vehicle.fren) (raw: \(ble.vehicle.frenRaw))"); Button("Fren Analizi Yap") { showFrenAnaliz = true } }.tabItem { Label("Motor", systemImage: "engine.combustion") }.tag(2)
                 AssistantPanel(assistant: assistant).tabItem { Label("Asistan", systemImage: "mic") }.tag(3)
                 VStack(spacing: 16) {
-                    Button("E-mail Gönder") { showMail = true }
+                    Button("Sürüşü Kaydet + E-mail Gönder") { logger.saveDrive(ble.vehicle); showMail = true }
+                    Text("Kayıtlı Sürüş: \(logger.drives.count)").font(.caption)
                     Button("Kamerayı Aç") { showCamera = true }
                     Text("Cihaz: JFIND JF327").font(.caption)
                     Text(ble.status).font(.caption)
@@ -404,6 +498,13 @@ struct ContentView: View {
             }.padding().background(Color(red: 0.05, green: 0.1, blue: 0.2))
         }
         .sheet(isPresented: $showCamera) { CameraView() }
+        .sheet(isPresented: $showMail) {
+            if MFMailComposeViewController.canSendMail() {
+                MailView(csv: logger.csvText()) { showMail = false }
+            } else {
+                Text("Mail göndermek için iPhone'a bir mail hesabı eklemen lazım Sinan. Ama verin telefona kaydedildi, kaybolmadı.").padding()
+            }
+        }
         .onAppear {
             assistant.onTool = { tool, params in
                 if tool == "playMusic" {
@@ -413,10 +514,18 @@ struct ContentView: View {
                 if tool == "openCamera" { showCamera = true }
                 if tool == "closeCamera" { showCamera = false }
                 if tool == "showMap" { selectedTab = 1 }
-                if tool == "sendMail" { showMail = true }
+                if tool == "sendMail" { logger.saveDrive(ble.vehicle); showMail = true }
+                if tool == "saveDrive" { logger.saveDrive(ble.vehicle) }
                 if tool == "frenAnalizi" { showFrenAnaliz = true }
             }
             assistant.getVehicle = { ble.vehicle }
+            assistant.getHistory = { logger.summaryForAI() }
+            // Otomatik kayıt: arabaya bağlıyken her 60 saniyede 1 kayıt al
+            Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
+                if ble.vehicle.connected && ble.vehicle.rpm > 0 {
+                    logger.saveDrive(ble.vehicle)
+                }
+            }
         }
     }
 }
