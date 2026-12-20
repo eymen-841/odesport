@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Sürüm - JFIND JF327
-// DUZELTME: systemInstruction camelCase + rota kelime kelime + 4 model sirayla dene (404'e takilma)
+// ADIM 2: server.cjs aynisi - taze veri 30sn + rota cumle koruma + 4 model yedek
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -33,6 +33,7 @@ struct VehicleData {
     var ltft: Double = 0
     var fuelLiters: Double = 0
     var rangeKm = 0
+    var updatedAt: Date = Date.distantPast
 }
 
 // ---------- SURUS KAYDI ----------
@@ -235,6 +236,8 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private func parseResponse(_ resp: String) {
         let clean = resp.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "").uppercased()
         if clean.isEmpty { return }
+        // server.cjs'deki taze veri mantigi: her gelen veride saati guncelle
+        DispatchQueue.main.async { self.vehicle.updatedAt = Date() }
         if let r = clean.range(of: "410C") { let t = String(clean[r.upperBound...]); if t.count >= 4 { DispatchQueue.main.async { self.vehicle.rpm = (self.hv(t,0)*256+self.hv(t,2))/4 } } }
         if let r = clean.range(of: "410D") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.speed = self.hv(t,0) } } }
         if let r = clean.range(of: "4105") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.coolant = self.hv(t,0)-40 } } }
@@ -307,7 +310,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 }
 
-// ---------- ASİSTAN ----------
+// ---------- ASİSTAN - server.cjs mantigi ----------
 class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false
     @Published var lastHeard = ""
@@ -478,19 +481,32 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             if error != nil { finish(with: lastText) }
         }
     }
-    // ROTA: kelime kelime temizle, cumle ezberleme - "Maltepe Belediyesi'ne" bozulmayacak
-    private func cleanRouteDestination(_ t: String) -> String {
-        let stopWords: Set<String> = ["rota", "oluştur", "olustur", "oluşturur", "olusturur", "oluştururmusun", "olustururmusun", "oluşturur", "musun", "mısın", "misin", "koyar", "koy", "aç", "ac", "yol", "tarifi", "navigasyon", "nasıl", "nasil", "giderim", "bana", "lütfen", "lutfen", "gitmek", "istiyorum", "tamam", "yap", "yapar"]
-        let tokens = t.lowercased().components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
-        var kept: [String] = []
-        for tok in tokens {
-            let clean = tok.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?':"))
-            if stopWords.contains(clean) { continue }
-            if clean == "rota" || clean.hasPrefix("rota") { continue }
-            kept.append(tok)
+    // ROTA ADIM 2: Kelime kesme YOK. Sadece sondaki komut kalibini at, cumlenin tamami kalir.
+    // "Maltepe Belediyesi'ne rota oluşturur musun?" -> "Maltepe Belediyesi'ne"
+    private func cleanRouteDestination(_ original: String) -> String {
+        var dest = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let low = dest.lowercased()
+        // Sondaki komut kalıplarını sırayla at - baştaki yere dokunma
+        let suffixes = [
+            " için rota oluşturur musun", " için rota oluştur", " rota oluşturur musun", " rota oluştur",
+            " için rota açar mısın", " rota açar mısın", " için rota aç", " rota aç",
+            " için rota koyar mısın", " rota koyar mısın", " rota koy",
+            " için yol tarifi", " yol tarifi", " için navigasyon", " navigasyon",
+            " ya nasıl giderim", " nasıl giderim", " ya giderim", " giderim",
+            " için rota", " rota", " lütfen", " lutfen"
+        ]
+        for suf in suffixes {
+            if low.hasSuffix(suf) {
+                dest = String(dest.dropLast(suf.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
         }
-        var dest = kept.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        if dest.hasPrefix("tamam ") { dest = String(dest.dropFirst(6)) }
+        // Baştaki "tamam", "bana", "lütfen" gibi kalıntıları at - ama yer adını atma
+        let lowers = dest.lowercased()
+        if lowers.hasPrefix("tamam ") { dest = String(dest.dropFirst(6)) }
+        if lowers.hasPrefix("bana ") { dest = String(dest.dropFirst(5)) }
+        if lowers.hasPrefix("lütfen ") { dest = String(dest.dropFirst(7)) }
+        if dest.isEmpty { dest = "Maltepe" }
         return dest
     }
     func handleCommand(_ text: String) {
@@ -504,8 +520,7 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             onTool?("showTab", ["index": 0]); speak("Genel sekmeye dönüyorum."); return
         }
         if t.contains("rota") || t.contains("yol tarifi") || t.contains("navigasyon") || t.contains("nasıl giderim") || t.contains("giderim") {
-            var dest = cleanRouteDestination(t)
-            if dest.isEmpty { dest = "Maltepe" }
+            let dest = cleanRouteDestination(text) // ORIJINAL metni veriyoruz, küçük harfe çevirmiyoruz
             onTool?("showTab", ["index": 1])
             onTool?("openRoute", ["query": dest])
             speak("\(dest) için rota açılıyor Sinan.")
@@ -535,20 +550,27 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
     func askGemini(_ text: String) {
         let v = getVehicle?()
-        let connected = v?.connected ?? false
+        // server.cjs aynisi: veri 30 saniyeden taze mi?
+        let fresh = (v?.connected ?? false) && Date().timeIntervalSince(v?.updatedAt ?? Date.distantPast) < 30
+        let tLow = text.lowercased()
+        let asksCar = tLow.contains("analiz") || tLow.contains("veriler") || tLow.contains("şu an") || tLow.contains("su an") || tLow.contains("motorum") || tLow.contains("aracım") || tLow.contains("aracim") || tLow.contains("hararetim") || tLow.contains("devirim")
+        // server.cjs aynisi: taze veri yoksa araba sorusuna uydurma, goremedigini soyle
+        if !fresh && asksCar {
+            speak("Sinan, şu an araç verisini göremiyorum. ELM327 bağlantısı yok ya da veri gelmiyor, o yüzden analiz yapamam. Arabada bağlantı kurulunca tekrar sor.")
+            return
+        }
         let vehicleText: String
-        if connected {
-            vehicleText = "[Arac verisi: devir \(v?.rpm ?? 0), hiz \(v?.speed ?? 0), hararet \(v?.coolant ?? 0), voltaj \(v?.voltage ?? 0), ariza lambasi yanmiyor, kodlar []]"
+        if fresh {
+            vehicleText = " [Arac verisi: devir \(v?.rpm ?? 0), hiz \(v?.speed ?? 0), hararet \(v?.coolant ?? 0), voltaj \(v?.voltage ?? 0), ariza lambasi yanmiyor, kodlar []]"
         } else {
-            vehicleText = "[Arac verisi yok, baglanti yok. Aracin su anki degerini sorarsa goremedigini soyle, deger uydurma.]"
+            vehicleText = " [Arac verisi yok, baglanti yok. Aracin su anki degerini sorarsa goremedigini soyle, deger uydurma.]"
         }
         let historyText = getHistory?() ?? ""
-        let t = text.lowercased()
-        let isAnalysis = t.contains("analiz") || t.contains("sürüş") || t.contains("gecmis") || t.contains("geçmiş")
-        let fullPrompt = text + " " + vehicleText + (isAnalysis ? " [GECMIS SURUSLER:\n\(historyText)]" : "")
+        let isAnalysis = tLow.contains("analiz") || tLow.contains("sürüş") || tLow.contains("gecmis") || tLow.contains("geçmiş")
+        let fullPrompt = text + vehicleText + (isAnalysis ? " [GECMIS SURUSLER:\n\(historyText)]" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
-        // 404'e takilmayalim: sirayla dene, biri acilir
+        // server.cjs'de tek model var, iPhone REST'te takilmasin diye yedekler kaliyor
         let models = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite"]
         tryNextModel(models, index: 0, fullPrompt: fullPrompt)
     }
@@ -559,16 +581,14 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         }
         askGeminiWithModel(models[index], fullPrompt: fullPrompt) { result in
             if result == "OK" { return }
-            // Bu model 404 verdi, bir sonrakini dene
             self.tryNextModel(models, index: index + 1, fullPrompt: fullPrompt)
         }
     }
-    // Donus: "OK" veya "HATA 400" gibi kod
     private func askGeminiWithModel(_ model: String, fullPrompt: String, completion: @escaping (String) -> Void) {
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(cleanKey)") else { completion("HATA URL"); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // KRITIK DUZELTME: REST API'de system_instruction DEGIL, systemInstruction olacak
+        // server.cjs'deki systemInstruction ile birebir ayni
         let body: [String: Any] = [
             "systemInstruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Spor tesisi, üyelik, tesis veya Odesport gibi konulardan bahsetme, kendini öyle tanıtma. Kullanıcının sorusuna odaklan, gerektiğinde detaylı açıkla."]]],
             "contents": [["parts": [["text": fullPrompt]]]],
