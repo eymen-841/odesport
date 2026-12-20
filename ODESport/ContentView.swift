@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Surum - JFIND JF327
-// ADIM 5 - FOCUS J1850 FIX: ATSH kaldirildi, protokol otomatik araniyor
+// ADIM 5.1 - Asistan koprusu + NO DATA fix + hizli polling
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -99,7 +99,7 @@ class EmailSender {
     }
 }
 
-// ---------- BLE - ADIM 5 FOCUS J1850 ----------
+// ---------- BLE - ADIM 5.1 ----------
 class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published var vehicle = VehicleData()
     @Published var status = "Bağlı değil"
@@ -148,6 +148,12 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         buffer += str; lastPacketTime = Date()
         while let idx = buffer.firstIndex(of: ">") {
             let packet = String(buffer[..<idx]); buffer = String(buffer[buffer.index(after: idx)...])
+            let up = packet.uppercased()
+            // ADIM 5.1 FIX: NO DATA gelirse HAM VERI'yi bozma, son guzel veride kal
+            if up.contains("NO DATA") || up.contains("SEARCHING") || up.contains("UNABLE") {
+                if let cont = waitContinuation { waitContinuation = nil; cont.resume(returning: packet) }
+                continue
+            }
             DispatchQueue.main.async { self.lastRaw = packet.trimmingCharacters(in: .whitespacesAndNewlines); self.packetCount += 1 }
             if let cont = waitContinuation { waitContinuation = nil; cont.resume(returning: packet) }
             parseResponse(packet)
@@ -165,14 +171,12 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
             Task { try? await Task.sleep(nanoseconds: UInt64(timeoutMs) * 1_000_000); if let c = waitContinuation { waitContinuation = nil; c.resume(returning: "") } }
         }
     }
-    private func send(_ cmd: String) async { sendRaw(cmd); try? await Task.sleep(nanoseconds: 150_000_000) }
+    private func send(_ cmd: String) async { sendRaw(cmd); try? await Task.sleep(nanoseconds: 120_000_000) }
     private func initELM() async {
         await MainActor.run { self.status = "ELM327 başlatılıyor..." }
         _ = await sendAndWait("ATZ", timeoutMs: 3000)
         try? await Task.sleep(nanoseconds: 500_000_000)
-        // ADIM 5: Header zorlama YOK. ATH0, ATS0, ATE0 sadece. ATSH yok.
         for cmd in ["ATE0","ATL0","ATS0","ATH0","ATAT1"] { _ = await sendAndWait(cmd, timeoutMs: 1500) }
-        // Protokol dene: 0 otomatik, 1 J1850 PWM Focus, 2 J1850 VPW, 3 ISO9141, 6 CAN
         let protocols = ["ATSP0","ATSP1","ATSP2","ATSP3","ATSP6","ATSP0"]
         let names = ["OTOMATIK","J1850 PWM FOCUS","J1850 VPW","ISO9141","CAN","OTOMATIK2"]
         var found = false
@@ -180,13 +184,11 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
             await MainActor.run { self.status = "Protokol deneniyor"; self.protocolName = names[pi] }
             _ = await sendAndWait(protocols[pi], timeoutMs: 1500)
             let r = await sendAndWait("0100", timeoutMs: 5000)
-            await MainActor.run { self.lastRaw = r }
             if r.contains("4100") {
                 found = true
-                await MainActor.run { self.status = "Protokol bulundu"; self.protocolName = names[pi] }
+                await MainActor.run { self.status = "Protokol bulundu"; self.protocolName = names[pi]; self.lastRaw = r }
                 break
             }
-            // NO DATA ise bir sonraki protokole gec, hazir deme
         }
         if !found {
             await MainActor.run { self.status = "Protokol bulunamadi - kontak acik mi?" }
@@ -198,13 +200,19 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private func startPolling() {
         guard !polling else { return }; polling = true
         Task {
-            // ADIM 5: Sadece standart PID, ATSH yok, 2211 yok
-            let pids = ["010C","010D","0105","012F","0111","ATRV","0104","010F","0110","010E","0106","0107"]
+            // ADIM 5.1: Hizli PID'ler her tur, yavaslar 4 turda bir. 012F yakit Focus'ta yok, cikarıldı.
+            let fast = ["010C","010D","0105"]
+            let slow = ["0111","ATRV","0104","010F","0110","010E","0106","0107","0146"]
             var i = 0
+            var slowIdx = 0
             while polling && !Task.isCancelled {
-                let cmd = pids[i % pids.count]
+                let cmd = fast[i % fast.count]
                 await send(cmd); i += 1
-                try? await Task.sleep(nanoseconds: 350_000_000)
+                if i % 4 == 0 {
+                    let s = slow[slowIdx % slow.count]; slowIdx += 1
+                    await send(s)
+                }
+                try? await Task.sleep(nanoseconds: 200_000_000)
             }
         }
     }
@@ -216,7 +224,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         if let r = clean.range(of: "410C") { let t = String(clean[r.upperBound...]); if t.count >= 4 { DispatchQueue.main.async { self.vehicle.rpm = (self.hv(t,0)*256+self.hv(t,2))/4 } } }
         if let r = clean.range(of: "410D") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.speed = self.hv(t,0) } } }
         if let r = clean.range(of: "4105") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.coolant = self.hv(t,0)-40 } } }
-        if let r = clean.range(of: "412F") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.fuelLevel = Double(self.hv(t,0))*100/255 } } }
         if let r = clean.range(of: "4111") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.throttle = Double(self.hv(t,0))*100/255 } } }
         if let r = clean.range(of: "4104") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.load = Double(self.hv(t,0))*100/255 } } }
         if let r = clean.range(of: "410F") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.intakeTemp = self.hv(t,0)-40 } } }
@@ -244,7 +251,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways { manager.startUpdatingLocation() } }
 }
 
-// ---------- ASISTAN ----------
+// ---------- ASISTAN - ADIM 5.1 KOPRU ----------
 class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false; @Published var lastHeard = ""; @Published var lastAnswer = ""
     var onTool: ((String, [String: Any]) -> Void)?; var getVehicle: (() -> VehicleData)?; var getHistory: (() -> String)?; var getEmailCSV: (() -> String)?; var getEmailSummary: (() -> String)?; var getAnalysis: ((Int) -> String)?
@@ -263,6 +270,13 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         if !lowWords.isEmpty && !spokenWords.isEmpty { let ortak = lowWords.intersection(spokenWords).count; if Double(ortak) / Double(max(lowWords.count, 1)) > 0.6 { return true } }
         for p in ownPhrases { if low.contains(normalize(p)) { return true } }
         return false
+    }
+    // ADIM 5.1 KOPRU - Thermox gibi yerelden oku
+    private func vehicleSummaryText() -> String {
+        guard let v = getVehicle() else { return "" }
+        let fresh = v.connected && Date().timeIntervalSince(v.updatedAt) < 30
+        if !fresh { return "" }
+        return "Sinan, su anki verilerin: Devir " + String(v.rpm) + ", Hiz " + String(v.speed) + ", Hararet " + String(v.coolant) + " derece, Voltaj " + String(v.voltage) + ", Gaz " + String(Int(v.throttle)) + " yuzde, Motor yuku " + String(Int(v.load)) + " yuzde, Vites " + v.gear + ", Fren " + v.fren + "."
     }
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { isSpeaking = false; if continuousMode && !userStoppedMic { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.listen() } } }
     func speak(_ text: String) {
@@ -322,6 +336,17 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         if (t.contains("harita") || t.contains("motor") || t.contains("genel") || t.contains("ayar") || t.contains("asistan")) && t.contains("kapat") { onTool?("showTab", ["index": 0]); speak("Genel sekmeye dönüyorum."); return }
         if t.contains("rota") || t.contains("yol tarifi") || t.contains("navigasyon") || t.contains("nasıl giderim") || t.contains("giderim") { let dest = cleanRouteDestination(text); onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": dest]); speak("rota aciliyor Sinan."); return }
         if t.contains("benzin") || t.contains("benzinci") || t.contains("yakıt al") { onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": "en yakın benzinci"]); speak("En yakın benzinci rota açılıyor."); return }
+        // ADIM 5.1 KOPRU: Verileri okur musun / su anki veriler -> yerelden, Gemini'ye gitme
+        if (t.contains("veriler") || t.contains("verimi") || t.contains("verileri")) && (t.contains("oku") || t.contains("söyle") || t.contains("soyle") || t.contains("nedir") || t.contains("ne") || t.contains("anlat") || t.contains("bak")) {
+            let s = vehicleSummaryText()
+            if s.isEmpty { speak("Sinan, şu an araç verisini göremiyorum. ELM327 bağlantısı yok ya da veri gelmiyor.") } else { speak(s) }
+            return
+        }
+        if (t.contains("devir") || t.contains("hararet") || t.contains("hız") || t.contains("hiz") || t.contains("voltaj") || t.contains("akü") || t.contains("aku")) && (t.contains("kaç") || t.contains("kac") || t.contains("nedir") || t.contains("ne")) {
+            let s = vehicleSummaryText()
+            if s.isEmpty { speak("Sinan, şu an araç verisini göremiyorum.") } else { speak(s) }
+            return
+        }
         if (t.contains("analiz") || t.contains("gecmis") || t.contains("geçmiş") || t.contains("egilim") || t.contains("eğilim")) { var gun = 10; if let m = t.range(of: "\\d+\\s*gün", options: .regularExpression) { let num = t[m].components(separatedBy: CharacterSet.decimalDigits.inverted).joined(); if let g = Int(num) { gun = g } }; speak(getAnalysis?(gun) ?? "Son 10 gunde kayitli sefer yok."); return }
         if (t.contains("mail") || t.contains("e-mail") || t.contains("e posta")) && (t.contains("ozet") || t.contains("özet") || t.contains("analiz") || t.contains("sefer")) { onTool?("sendMailDirect", ["withAnalysis": true]); speak("Sürüş özetine bakıyorum, analizli özeti mailine gönderiyorum Sinan."); return }
         if t.contains("genel") && (t.contains("sekme") || t.contains("geç") || t.contains("aç")) { onTool?("showTab", ["index": 0]); speak("Genel sekmesine geçiyorum."); return }
@@ -349,10 +374,14 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let v = getVehicle?(); let fresh = (v?.connected ?? false) && Date().timeIntervalSince(v?.updatedAt ?? Date.distantPast) < 30
         let tLow = text.lowercased(); let asksCar = tLow.contains("analiz") || tLow.contains("veriler") || tLow.contains("şu an") || tLow.contains("su an") || tLow.contains("motorum") || tLow.contains("aracım") || tLow.contains("aracim") || tLow.contains("hararetim") || tLow.contains("devirim") || tLow.contains("çalış") || tLow.contains("görebiliyor") || tLow.contains("gorebiliyor")
         if !fresh && asksCar { speak("Sinan, şu an araç verisini göremiyorum. ELM327 bağlantısı yok ya da veri gelmiyor, o yüzden analiz yapamam. Arabada bağlantı kurulunca tekrar sor."); return }
+        // ADIM 5.1: Gemini'ye de rakamlarla git
         let vehicleText: String
-        if fresh { vehicleText = "Arac verisi var" } else { vehicleText = "Arac verisi yok" }
+        if fresh {
+            let vv = v!
+            vehicleText = "Arac verisi: devir " + String(vv.rpm) + ", hiz " + String(vv.speed) + ", hararet " + String(vv.coolant) + ", voltaj " + String(vv.voltage) + ", gaz " + String(Int(vv.throttle)) + ", yuk " + String(Int(vv.load)) + ", vites " + vv.gear + ", fren " + vv.fren + "."
+        } else { vehicleText = "Arac verisi yok" }
         let historyText = getHistory?() ?? ""; let isAnalysis = tLow.contains("analiz") || tLow.contains("sürüş") || tLow.contains("gecmis") || tLow.contains("geçmiş")
-        let fullPrompt = text + vehicleText + (isAnalysis ? " GECMIS SURUSLER" : "")
+        let fullPrompt = text + " " + vehicleText + (isAnalysis ? " GECMIS SURUSLER" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines); if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
         let models = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite"]; tryNextModel(models, index: 0, fullPrompt: fullPrompt)
     }
@@ -360,7 +389,7 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private func askGeminiWithModel(_ model: String, fullPrompt: String, completion: @escaping (String) -> Void) {
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines); guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(cleanKey)") else { completion("HATA URL"); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["systemInstruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver."]]], "contents": [["parts": [["text": fullPrompt]]]], "generationConfig": ["maxOutputTokens": 300]]
+        let body: [String: Any] = ["systemInstruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Verilen arac verisini kullan, uydurma."]]], "contents": [["parts": [["text": fullPrompt]]]], "generationConfig": ["maxOutputTokens": 300]]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         URLSession.shared.dataTask(with: req) { data, response, error in
             if error != nil { completion("HATA"); return }
