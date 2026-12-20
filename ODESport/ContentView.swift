@@ -771,9 +771,11 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     func testRPM() {
         Task { _ = await sendAndWait("010C", timeoutMs: 3000) }
     }
-    // ODESport - PARCA 2 / 2 - Parca 1'in altina yapistir
+     }
+    // ODESport - PARCA 2 / 2 - Parca 1'in altina yapistir }
 
 class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
+     
     @Published var region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 41.0082, longitude: 28.9784), span: MKCoordinateSpan(latitudeDelta: 0.05, longitudeDelta: 0.05))
     @Published var lastCoord: CLLocationCoordinate2D? = nil
     let manager = CLLocationManager()
