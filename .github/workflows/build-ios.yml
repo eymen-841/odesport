@@ -23,7 +23,9 @@ jobs:
           c = c.replace('NSView', 'UIView')
           key = os.environ.get('GEMINI_API_KEY', '')
           c = c.replace('let GEMINI_API_KEY = \"\"', f'let GEMINI_API_KEY = \"{key}\"')
-          c = c.replace('gemini-3.8-flash', 'gemini-3.5-flash-lite')
+          # Eski bozuk modeli zorla 2.0-flash yap - 503 vermeyen stabil model
+          c = c.replace('gemini-3.8-flash', 'gemini-2.0-flash')
+          c = c.replace('gemini-3.5-flash-lite', 'gemini-2.0-flash')
           s.write_text(c)
           print('patched, key injected:', len(key) > 0)
           "
