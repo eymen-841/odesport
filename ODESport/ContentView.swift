@@ -256,10 +256,14 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
                 DispatchQueue.main.async { self.vehicle.gear = gear }
             }
         }
+        // DEGISIKLIK - VITES TAHMINI 5-6 EKLENDI + D - 3 GOSTERIMI
         if self.vehicle.speed > 3 && self.vehicle.rpm > 0 {
             let o = Double(self.vehicle.rpm) / Double(self.vehicle.speed)
+            let tahmin = o > 70 ? "1" : o > 42 ? "2" : o > 27 ? "3" : o > 20 ? "4" : o > 15 ? "5" : "6"
             if self.vehicle.gear == "P/N" || self.vehicle.gear == "?" {
-                DispatchQueue.main.async { self.vehicle.gear = o > 70 ? "1" : o > 42 ? "2" : o > 27 ? "3" : "4" }
+                DispatchQueue.main.async { self.vehicle.gear = tahmin }
+            } else if self.vehicle.gear == "D" {
+                DispatchQueue.main.async { self.vehicle.gear = "D - \(tahmin)" }
             }
         }
         if self.vehicle.maf > 0 && self.vehicle.speed > 3 {
@@ -309,16 +313,13 @@ class AIAssistant: NSObject, ObservableObject {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var isFinishing = false
     private var silenceTimer: Timer?
-    // DEGISIKLIK 1 - SICAK SES (Android gibi)
     func speak(_ text: String) {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
         try? session.setActive(true)
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
-        // Robot gibi tek nefeste okumasin diye nefes payi ekle
         let warmText = text.replacingOccurrences(of: ". ", with: "., ").replacingOccurrences(of: "! ", with: "!, ").replacingOccurrences(of: "? ", with: "?, ")
         let u = AVSpeechUtterance(string: warmText)
-        // En kaliteli Turkce sesi sec
         if let voice = AVSpeechSynthesisVoice.speechVoices().first(where: { $0.language == "tr-TR" && $0.quality == .enhanced }) {
             u.voice = voice
         } else {
@@ -332,7 +333,6 @@ class AIAssistant: NSObject, ObservableObject {
         synth.speak(u)
         DispatchQueue.main.async { self.lastAnswer = text }
     }
-    // Mikrofonu elle veya sesli kapat
     func stopListening(speakText: Bool = true) {
         guard isListening else { return }
         isFinishing = true
@@ -436,7 +436,6 @@ class AIAssistant: NSObject, ObservableObject {
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(cleanKey)") else { speak("Anahtar hatası var."); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
-            // DEGISIKLIK 2 - SICAK PROMPT (Android'deki samimiyet)
             "system_instruction": ["parts": [["text": "Sen Sinan'in yol arkadasi, samimi bir dostusun, abi gibi konus. Kullaniciya Sinan diye hitap et ama her cumleye Sinan diye baslama. Turkce, sicak, dogal, sohbet eder gibi konus. Kisa cumleler kur, madde madde anlatma, anlatir gibi anlat. Arada moral ver: Gayet iyi gidiyorsun, merak etme gibi. Spor tesisi, uyelik, tesis veya Odesport gibi konulardan bahsetme, kendini oyle tanitma. Kullanicinin sorusuna odaklan, gerektiginde detayli acikla. KRITIK KURAL: Sayisal degerleri SADECE arac verisinden ve gecmis suruslerden al. Veride olmayan bir degeri ASLA tahmin etme veya turetme; yoksa acikca bu veri yok de. Analiz sorusunda trend yorumla: hararet stabil mi, voltaj dusuyor mu, yuksek devir kullanimi var mi?"]]],
             "contents": [["parts": [["text": fullPrompt]]]],
             "generationConfig": ["maxOutputTokens": 500]
