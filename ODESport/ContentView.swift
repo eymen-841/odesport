@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Surum - JFIND JF327
-// ADIM 4.1 - HAM VERI satiri sadelestirildi, build hatasi giderildi
+// ADIM 5 - FOCUS J1850 FIX: ATSH kaldirildi, protokol otomatik araniyor
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -52,8 +52,8 @@ class DriveLogger: ObservableObject {
     }
     func summaryForAI() -> String {
         if drives.isEmpty { return "Henuz kayitli surus yok." }
-        let last100 = drives.suffix(100); var s = "Toplam kayitli surus var. Son surusun ozeti:\n"
-        for d in last100 { s += "\(d.date) | hararet:\(d.coolant) voltaj:\(d.voltage) yakit:\(Int(d.fuelLevel)) devir:\(d.rpm) hiz:\(d.speed) vites:\(d.gear) yuk:\(Int(d.load))\n" }
+        let last100 = drives.suffix(100); var s = "Toplam kayit var. Son surus ozeti:\n"
+        for d in last100 { s += d.date + " hararet " + String(d.coolant) + " voltaj " + String(d.voltage) + " yakit " + String(Int(d.fuelLevel)) + " devir " + String(d.rpm) + " hiz " + String(d.speed) + " vites " + d.gear + "\n" }
         return s
     }
     func localAnalysis(days: Int) -> String {
@@ -62,17 +62,11 @@ class DriveLogger: ObservableObject {
         let kes = Date().addingTimeInterval(Double(-days * 86400))
         let a = drives.filter { d in if let dt = f.date(from: d.date) { return dt >= kes } else { return false } }.sorted { (f.date(from: $0.date) ?? Date()) < (f.date(from: $1.date) ?? Date()) }
         if a.isEmpty { return "Son gunde kayitli sefer yok." }
-        func ort(_ k: (DriveRecord) -> Double) -> Double { a.map(k).reduce(0, +) / Double(max(1, a.count)) }
-        func egim(_ k: (DriveRecord) -> Double) -> Double { let y = a.map(k); let n = Double(y.count); let mx = (n - 1) / 2; let my = y.reduce(0, +) / n; var p = 0.0; var q = 0.0; for (i, v) in y.enumerated() { p += (Double(i) - mx) * (v - my); q += (Double(i) - mx) * (Double(i) - mx) }; return q == 0 ? 0 : p / q }
-        func yon(_ e: Double) -> String { abs(e) < 0.05 ? "sabit" : (e > 0 ? "yukseliyor" : "dusuyor") }
-        let suE = egim({ Double($0.coolant) }); let vE = egim({ $0.voltage })
-        var r = "Son gun analizi: sefer. "
-        r += "Su sicakligi ortalamasi derece, egilim. "
-        r += "Aku voltaji ortalamasi volt, egilim. "
-        r += "Maksimum hiz km/h, maksimum devir rpm. "
-        if suE > 0.3 { r += "Su sicakligi belirgin yukseliyor, sogutma sistemini kontrol etmekte fayda var. " }
-        if vE < -0.05 { r += "Voltaj dusus egiliminde, aku ve sarj sistemine baktirmak iyi olur. " }
-        return r
+        let avgCool = a.map { $0.coolant }.reduce(0, +) / max(1, a.count)
+        let avgVolt = a.map { $0.voltage }.reduce(0, +) / Double(max(1, a.count))
+        let maxSpeed = a.map { $0.speed }.max() ?? 0
+        let maxRpm = a.map { $0.rpm }.max() ?? 0
+        return "Son " + String(days) + " gun analizi: " + String(a.count) + " sefer. Ortalama hararet " + String(avgCool) + " derece. Ortalama voltaj " + String(avgVolt) + " volt. Maks hiz " + String(maxSpeed) + " km. Maks devir " + String(maxRpm) + " rpm."
     }
     func summaryEmail() -> String {
         if drives.isEmpty { return "Henuz kayitli surus yok." }
@@ -105,7 +99,7 @@ class EmailSender {
     }
 }
 
-// ---------- BLE - ADIM 4.1 ----------
+// ---------- BLE - ADIM 5 FOCUS J1850 ----------
 class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published var vehicle = VehicleData()
     @Published var status = "Bağlı değil"
@@ -113,6 +107,7 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     @Published var selectedName = ""
     @Published var lastRaw = "Henuz veri gelmedi"
     @Published var packetCount = 0
+    @Published var protocolName = "-"
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var writeChar: CBCharacteristic?
@@ -144,7 +139,7 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
             if c.properties.contains(.read) && writeChar == nil { writeChar = c }
         }
         if writeChar != nil || notifyChar != nil { Task { await initELM() } }
-        else { status = "Karakteristik bulunamadı, tekrar deneniyor..." }
+        else { status = "Karakteristik bulunamadı" }
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard let data = characteristic.value else { return }
@@ -170,39 +165,46 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
             Task { try? await Task.sleep(nanoseconds: UInt64(timeoutMs) * 1_000_000); if let c = waitContinuation { waitContinuation = nil; c.resume(returning: "") } }
         }
     }
-    private func send(_ cmd: String) async { sendRaw(cmd); try? await Task.sleep(nanoseconds: 120_000_000) }
+    private func send(_ cmd: String) async { sendRaw(cmd); try? await Task.sleep(nanoseconds: 150_000_000) }
     private func initELM() async {
         await MainActor.run { self.status = "ELM327 başlatılıyor..." }
-        let r1 = await sendAndWait("ATZ", timeoutMs: 3000)
-        await MainActor.run { self.lastRaw = r1 }
+        _ = await sendAndWait("ATZ", timeoutMs: 3000)
         try? await Task.sleep(nanoseconds: 500_000_000)
-        for cmd in ["ATE0","ATL0","ATS0","ATH1","ATSP0"] { _ = await sendAndWait(cmd, timeoutMs: 2000) }
-        let r0100 = await sendAndWait("0100", timeoutMs: 4000)
-        await MainActor.run { self.lastRaw = r0100 }
-        if r0100.isEmpty || r0100.contains("NO DATA") || r0100.contains("UNABLE") || r0100.contains("SEARCHING") {
-            await MainActor.run { self.status = "ELM cevap vermedi - kontak kontrol et" }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            let r2 = await sendAndWait("0100", timeoutMs: 5000)
-            await MainActor.run { self.lastRaw = r2 }
-            if r2.isEmpty || r2.contains("NO DATA") { await MainActor.run { self.status = "ELM cevap vermedi - kontak acik mi?" }; return }
+        // ADIM 5: Header zorlama YOK. ATH0, ATS0, ATE0 sadece. ATSH yok.
+        for cmd in ["ATE0","ATL0","ATS0","ATH0","ATAT1"] { _ = await sendAndWait(cmd, timeoutMs: 1500) }
+        // Protokol dene: 0 otomatik, 1 J1850 PWM Focus, 2 J1850 VPW, 3 ISO9141, 6 CAN
+        let protocols = ["ATSP0","ATSP1","ATSP2","ATSP3","ATSP6","ATSP0"]
+        let names = ["OTOMATIK","J1850 PWM FOCUS","J1850 VPW","ISO9141","CAN","OTOMATIK2"]
+        var found = false
+        for pi in 0..<protocols.count {
+            await MainActor.run { self.status = "Protokol deneniyor"; self.protocolName = names[pi] }
+            _ = await sendAndWait(protocols[pi], timeoutMs: 1500)
+            let r = await sendAndWait("0100", timeoutMs: 5000)
+            await MainActor.run { self.lastRaw = r }
+            if r.contains("4100") {
+                found = true
+                await MainActor.run { self.status = "Protokol bulundu"; self.protocolName = names[pi] }
+                break
+            }
+            // NO DATA ise bir sonraki protokole gec, hazir deme
         }
-        _ = await sendAndWait("ATSH7E0", timeoutMs: 1500)
+        if !found {
+            await MainActor.run { self.status = "Protokol bulunamadi - kontak acik mi?" }
+            return
+        }
         await MainActor.run { self.status = "ELM327 hazır - veri geliyor"; self.vehicle.connected = true }
         startPolling()
     }
     private func startPolling() {
         guard !polling else { return }; polling = true
         Task {
+            // ADIM 5: Sadece standart PID, ATSH yok, 2211 yok
             let pids = ["010C","010D","0105","012F","0111","ATRV","0104","010F","0110","010E","0106","0107"]
             var i = 0
             while polling && !Task.isCancelled {
                 let cmd = pids[i % pids.count]
                 await send(cmd); i += 1
-                try? await Task.sleep(nanoseconds: 300_000_000)
-                if Date().timeIntervalSince(lastPacketTime) > 8 && lastPacketTime != Date.distantPast {
-                    await MainActor.run { self.status = "Veri kesildi, ELM yeniden başlatılıyor..." }
-                    polling = false; await initELM(); return
-                }
+                try? await Task.sleep(nanoseconds: 350_000_000)
             }
         }
     }
@@ -224,7 +226,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         if let r = clean.range(of: "4107") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.ltft = (Double(self.hv(t,0))-128)*100/128 } } }
         if let r = clean.range(of: "4146") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.disSicaklik = self.hv(t,0)-40 } } }
         if clean.contains("V") && clean.count < 12 { let v = clean.replacingOccurrences(of: "V", with: "").replacingOccurrences(of: "ATRV", with: ""); if let d = Double(v) { DispatchQueue.main.async { self.vehicle.voltage = d } } }
-        if let r = clean.range(of: "621101") { let t = String(clean[r.upperBound...]); if t.count >= 2 { let raw = self.hv(t,0); var ham = (raw & 2) != 0 ? 1 : 0; if FREN_TERS { ham = ham == 1 ? 0 : 1 }; DispatchQueue.main.async { self.vehicle.frenRaw = raw; self.vehicle.fren = ham == 1 ? "BASILI" : "BIRAKILI"; self.vehicle.klima = (raw & 1) != 0 ? "ON" : "OFF" } } }
         if self.vehicle.speed > 3 && self.vehicle.rpm > 0 {
             let o = Double(self.vehicle.rpm) / Double(self.vehicle.speed); let tahmin = o > 70 ? "1" : o > 42 ? "2" : o > 27 ? "3" : o > 20 ? "4" : o > 15 ? "5" : "6"
             if self.vehicle.gear == "P/N" || self.vehicle.gear == "?" { DispatchQueue.main.async { self.vehicle.gear = tahmin } } else if self.vehicle.gear == "D" { DispatchQueue.main.async { self.vehicle.gear = "D - \(tahmin)" } }
@@ -243,7 +244,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways { manager.startUpdatingLocation() } }
 }
 
-// ---------- ASISTAN - ADIM 4.1 ----------
+// ---------- ASISTAN ----------
 class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false; @Published var lastHeard = ""; @Published var lastAnswer = ""
     var onTool: ((String, [String: Any]) -> Void)?; var getVehicle: (() -> VehicleData)?; var getHistory: (() -> String)?; var getEmailCSV: (() -> String)?; var getEmailSummary: (() -> String)?; var getAnalysis: ((Int) -> String)?
@@ -384,7 +385,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             HStack { Text("ODESPORT").bold().foregroundColor(.white); Spacer(); Text("Sinan Dündar").font(.caption).foregroundColor(.white); Text(ble.status).font(.caption2).foregroundColor(ble.vehicle.connected ? .green : .red) }.padding().background(Color(red: 0.05, green: 0.1, blue: 0.2))
             HStack { TopStat(title: "HIZ", value: "\(ble.vehicle.speed)"); TopStat(title: "DEVİR", value: "\(ble.vehicle.rpm)"); TopStat(title: "VİTES", value: ble.vehicle.gear); TopStat(title: "YAKIT", value: "%\(Int(ble.vehicle.fuelLevel))"); TopStat(title: "SOĞUTMA", value: "\(ble.vehicle.coolant)°") }.padding(8).background(Color(red: 0.08, green: 0.13, blue: 0.25))
-            VStack(alignment: .leading, spacing: 2) { Text("HAM VERI: \(ble.lastRaw)").font(.caption2).foregroundColor(.yellow).lineLimit(2); Text("Paket sayisi: \(ble.packetCount)").font(.caption2).foregroundColor(.gray) }.padding(6).frame(maxWidth: .infinity, alignment: .leading).background(Color.black)
+            VStack(alignment: .leading, spacing: 2) { Text("HAM VERI: \(ble.lastRaw)").font(.caption2).foregroundColor(.yellow).lineLimit(2); Text("Paket sayisi: \(ble.packetCount) Protokol: \(ble.protocolName)").font(.caption2).foregroundColor(.gray) }.padding(6).frame(maxWidth: .infinity, alignment: .leading).background(Color.black)
             TabView(selection: $selectedTab) {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
