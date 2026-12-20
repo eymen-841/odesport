@@ -1,11 +1,12 @@
 // ODESport - iPhone Tam Sürüm - JFIND JF327
+// Android'deki gibi direkt mail - Mail ekrani acilmaz
 import SwiftUI
 import CoreBluetooth
 import MapKit
 import Speech
 import AVFoundation
 import CoreLocation
-import MessageUI
+import Foundation
 
 // --- AYARLAR ---
 let FREN_TERS: Bool = false
@@ -34,7 +35,7 @@ struct VehicleData {
     var rangeKm = 0
 }
 
-// ---------- SURUS KAYDI - 100 SURUS HAFIZASI ----------
+// ---------- SURUS KAYDI ----------
 struct DriveRecord: Codable {
     var date: String
     var rpm: Int
@@ -47,25 +48,20 @@ struct DriveRecord: Codable {
     var load: Double
     var throttle: Double
 }
-
 class DriveLogger: ObservableObject {
     @Published var drives: [DriveRecord] = []
     private let key = "odesport_drives"
     init() { load() }
     func load() {
         if let d = UserDefaults.standard.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([DriveRecord].self, from: d) {
-            drives = decoded
-        }
+           let decoded = try? JSONDecoder().decode([DriveRecord].self, from: d) { drives = decoded }
     }
     func saveDrive(_ v: VehicleData) {
         let f = DateFormatter(); f.dateFormat = "dd.MM.yyyy HH:mm"
         let rec = DriveRecord(date: f.string(from: Date()), rpm: v.rpm, speed: v.speed, coolant: v.coolant, voltage: v.voltage, fuelLevel: v.fuelLevel, gear: v.gear, klima: v.klima, load: v.load, throttle: v.throttle)
         drives.append(rec)
         if drives.count > 500 { drives.removeFirst(drives.count - 500) }
-        if let data = try? JSONEncoder().encode(drives) {
-            UserDefaults.standard.set(data, forKey: key)
-        }
+        if let data = try? JSONEncoder().encode(drives) { UserDefaults.standard.set(data, forKey: key) }
     }
     func summaryForAI() -> String {
         if drives.isEmpty { return "Henuz kayitli surus yok." }
@@ -74,7 +70,6 @@ class DriveLogger: ObservableObject {
         for d in last100 {
             s += "\(d.date) | hararet:\(d.coolant) voltaj:\(String(format: "%.1f", d.voltage)) yakit:%\(Int(d.fuelLevel)) devir:\(d.rpm) hiz:\(d.speed) vites:\(d.gear) yuk:%\(Int(d.load))\n"
         }
-        // Ortalamalar - yapay zekaya hazir sayi ver
         let avgCool = last100.map { $0.coolant }.reduce(0, +) / max(1, last100.count)
         let avgVolt = last100.map { $0.voltage }.reduce(0, +) / Double(max(1, last100.count))
         let firstVolt = last100.first?.voltage ?? 0
@@ -84,10 +79,57 @@ class DriveLogger: ObservableObject {
     }
     func csvText() -> String {
         var csv = "tarih,hararet,voltaj,yakit,devir,hiz,vites,klima,yuk,gaz\n"
-        for d in drives {
-            csv += "\(d.date),\(d.coolant),\(d.voltage),\(d.fuelLevel),\(d.rpm),\(d.speed),\(d.gear),\(d.klima),\(d.load),\(d.throttle)\n"
-        }
+        for d in drives { csv += "\(d.date),\(d.coolant),\(d.voltage),\(d.fuelLevel),\(d.rpm),\(d.speed),\(d.gear),\(d.klima),\(d.load),\(d.throttle)\n" }
         return csv
+    }
+}
+
+// ---------- DIREKT MAIL - Android'deki gibi, ekran acilmaz ----------
+class EmailSender {
+    static func send(to gmail: String, appPassword: String, csv: String, completion: @escaping (Bool, String) -> Void) {
+        guard !gmail.isEmpty, !appPassword.isEmpty else {
+            completion(false, "Once Ayarlar'a Gmail adresini ve uygulama sifreni yazman lazim Sinan.")
+            return
+        }
+        var input: InputStream?
+        var output: OutputStream?
+        Stream.getStreamsToHost(withName: "smtp.gmail.com", port: 465, inputStream: &input, outputStream: &output)
+        guard let out = output, let inp = input else { completion(false, "Baglanti kurulamadi."); return }
+        out.setProperty(StreamSocketSecurityLevel.negotiatedSSL, forKey: .socketSecurityLevelKey)
+        inp.setProperty(StreamSocketSecurityLevel.negotiatedSSL, forKey: .socketSecurityLevelKey)
+        out.open(); inp.open()
+        func readLine() -> String {
+            var data = Data(); var byte: UInt8 = 0
+            while inp.streamStatus != .atEnd {
+                if inp.read(&byte, maxLength: 1) > 0 { data.append(byte); if byte == 10 { break } } else { break }
+            }
+            return String(data: data, encoding: .utf8) ?? ""
+        }
+        func sendLine(_ s: String) {
+            let d = (s + "\r\n").data(using: .utf8)!
+            _ = d.withUnsafeBytes { out.write($0.bindMemory(to: UInt8.self).baseAddress!, maxLength: d.count) }
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = readLine()
+            sendLine("EHLO ODESport"); _ = readLine()
+            sendLine("AUTH LOGIN"); _ = readLine()
+            sendLine(Data(gmail.utf8).base64EncodedString()); _ = readLine()
+            sendLine(Data(appPassword.replacingOccurrences(of: " ", with: "").utf8).base64EncodedString()); let authResp = readLine()
+            if !authResp.contains("235") {
+                DispatchQueue.main.async { completion(false, "Gmail girisi olmadi. Uygulama sifreni kontrol et Sinan.") }
+                out.close(); inp.close(); return
+            }
+            sendLine("MAIL FROM:<\(gmail)>"); _ = readLine()
+            sendLine("RCPT TO:<\(gmail)>"); _ = readLine()
+            sendLine("DATA"); _ = readLine()
+            let body = "To: \(gmail)\r\nSubject: ODESport Surus Kaydi\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSurus verilerin ektedir Sinan.\n\n\(csv)\r\n.\r\n"
+            sendLine(body); let dataResp = readLine()
+            sendLine("QUIT"); out.close(); inp.close()
+            DispatchQueue.main.async {
+                if dataResp.contains("250") { completion(true, "Sürüşün mailine gönderildi Sinan.") }
+                else { completion(false, "Mail gönderilemedi.") }
+            }
+        }
     }
 }
 
@@ -247,9 +289,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         if let loc = locations.last { DispatchQueue.main.async { self.region.center = loc.coordinate } }
     }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways {
-            manager.startUpdatingLocation()
-        }
+        if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways { manager.startUpdatingLocation() }
     }
 }
 
@@ -261,6 +301,7 @@ class AIAssistant: NSObject, ObservableObject {
     var onTool: ((String, [String: Any]) -> Void)?
     var getVehicle: (() -> VehicleData)?
     var getHistory: (() -> String)?
+    var getEmailCSV: (() -> String)?
     private let synth = AVSpeechSynthesizer()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "tr-TR"))
     private var audioEngine = AVAudioEngine()
@@ -284,11 +325,8 @@ class AIAssistant: NSObject, ObservableObject {
         isListening = true
         isFinishing = false
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
-        recognitionTask?.cancel()
-        recognitionTask = nil
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
-        request = nil
+        recognitionTask?.cancel(); recognitionTask = nil
+        audioEngine.stop(); audioEngine.inputNode.removeTap(onBus: 0); request = nil
         SFSpeechRecognizer.requestAuthorization { _ in }
         AVAudioSession.sharedInstance().requestRecordPermission { _ in }
         let session = AVAudioSession.sharedInstance()
@@ -310,18 +348,11 @@ class AIAssistant: NSObject, ObservableObject {
             DispatchQueue.main.async {
                 silenceTimer?.invalidate()
                 self.isListening = false
-                self.recognitionTask?.cancel()
-                self.recognitionTask = nil
-                self.audioEngine.stop()
-                input.removeTap(onBus: 0)
-                self.request?.endAudio()
-                self.request = nil
-                if !text.isEmpty {
-                    self.lastHeard = text
-                    self.handleCommand(text)
-                } else {
-                    self.speak("Sinan, seni duyamadim, tekrar soyler misin?")
-                }
+                self.recognitionTask?.cancel(); self.recognitionTask = nil
+                self.audioEngine.stop(); input.removeTap(onBus: 0)
+                self.request?.endAudio(); self.request = nil
+                if !text.isEmpty { self.lastHeard = text; self.handleCommand(text) }
+                else { self.speak("Sinan, seni duyamadim, tekrar soyler misin?") }
             }
         }
         recognitionTask = recognizer?.recognitionTask(with: req) { res, error in
@@ -335,9 +366,7 @@ class AIAssistant: NSObject, ObservableObject {
             if res?.isFinal == true { finish(with: lastText) }
             if error != nil { finish(with: lastText) }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-            if self.isListening { finish(with: lastText) }
-        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { if self.isListening { finish(with: lastText) } }
     }
     func handleCommand(_ text: String) {
         let t = text.lowercased()
@@ -351,7 +380,7 @@ class AIAssistant: NSObject, ObservableObject {
         if t.contains("kamera") && t.contains("kapat") { onTool?("closeCamera", [:]); speak("Kamera kapatıldı."); return }
         if t.contains("harita") { onTool?("showMap", [:]); speak("Harita açılıyor."); return }
         if t.contains("sürüş") && t.contains("kaydet") { onTool?("saveDrive", [:]); speak("Sürüş kaydedildi."); return }
-        if t.contains("e-mail") || t.contains("email") || t.contains("mail") { onTool?("sendMail", [:]); speak("E-mail ekranı açılıyor."); return }
+        if t.contains("e-mail") || t.contains("email") || t.contains("mail") || t.contains("e posta") { onTool?("sendMailDirect", [:]); speak("Sürüşün mailine gönderiliyor Sinan..."); return }
         askGemini(text)
     }
     func askGemini(_ text: String) {
@@ -359,9 +388,8 @@ class AIAssistant: NSObject, ObservableObject {
         let connected = v?.connected ?? false
         let vehicleText = connected ? "[Arac verisi: devir \(v?.rpm ?? 0), hiz \(v?.speed ?? 0), hararet \(v?.coolant ?? 0), voltaj \(v?.voltage ?? 0), fren \(v?.fren ?? ""), yakit %\(Int(v?.fuelLevel ?? 0)), vites \(v?.gear ?? ""), klima \(v?.klima ?? "")]" : "[Arac verisi yok, baglanti yok. Aracin su anki degerini sorarsa goremedigini soyle, deger uydurma.]"
         let historyText = getHistory?() ?? ""
-        // Analiz sorusuysa gecmisi gonder, degilse gonderme
         let t = text.lowercased()
-        let isAnalysis = t.contains("analiz") || t.contains("son") && t.contains("sürüş") || t.contains("gecmis") || t.contains("geçmiş")
+        let isAnalysis = t.contains("analiz") || t.contains("sürüş") || t.contains("gecmis") || t.contains("geçmiş")
         let fullPrompt = text + " " + vehicleText + (isAnalysis ? " [GECMIS SURUSLER:\n\(historyText)]" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
@@ -397,31 +425,6 @@ struct CameraView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
 }
 
-// ---------- MAIL ----------
-struct MailView: UIViewControllerRepresentable {
-    var csv: String
-    var onDone: () -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(onDone: onDone) }
-    class Coordinator: NSObject, MFMailComposeViewControllerDelegate {
-        var onDone: () -> Void
-        init(onDone: @escaping () -> Void) { self.onDone = onDone }
-        func mailComposeController(_ controller: MFMailComposeViewController, didFinishWith result: MFMailComposeResult, error: Error?) {
-            controller.dismiss(animated: true); onDone()
-        }
-    }
-    func makeUIViewController(context: Context) -> MFMailComposeViewController {
-        let vc = MFMailComposeViewController()
-        vc.mailComposeDelegate = context.coordinator
-        vc.setSubject("ODESport Surus Kaydi")
-        vc.setMessageBody("Sürüş verilerim ektedir. Toplam kayıt ekli CSV dosyasındadır.", isHTML: false)
-        if let data = csv.data(using: .utf8) {
-            vc.addAttachmentData(data, mimeType: "text/csv", fileName: "odesport_surus.csv")
-        }
-        return vc
-    }
-    func updateUIViewController(_ uiViewController: MFMailComposeViewController, context: Context) {}
-}
-
 // ---------- DASHBOARD ----------
 struct ContentView: View {
     @StateObject var ble = BLEManager()
@@ -430,9 +433,11 @@ struct ContentView: View {
     @StateObject var logger = DriveLogger()
     @State private var selectedTab = 0
     @State private var showCamera = false
-    @State private var showMail = false
     @State private var showDevices = false
     @State private var showFrenAnaliz = false
+    @AppStorage("userGmail") var userGmail = ""
+    @AppStorage("gmailAppPass") var gmailAppPass = ""
+    @State private var mailStatus = ""
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -481,12 +486,25 @@ struct ContentView: View {
                 MapViewWrapper(location: location).tabItem { Label("Harita", systemImage: "map") }.tag(1)
                 VStack { Text("Fren Analizi").font(.title2).bold(); Text("Fren: \(ble.vehicle.fren) (raw: \(ble.vehicle.frenRaw))"); Button("Fren Analizi Yap") { showFrenAnaliz = true } }.tabItem { Label("Motor", systemImage: "engine.combustion") }.tag(2)
                 AssistantPanel(assistant: assistant).tabItem { Label("Asistan", systemImage: "mic") }.tag(3)
-                VStack(spacing: 16) {
-                    Button("Sürüşü Kaydet + E-mail Gönder") { logger.saveDrive(ble.vehicle); showMail = true }
-                    Text("Kayıtlı Sürüş: \(logger.drives.count)").font(.caption)
-                    Button("Kamerayı Aç") { showCamera = true }
-                    Text("Cihaz: JFIND JF327").font(.caption)
-                    Text(ble.status).font(.caption)
+                ScrollView {
+                    VStack(spacing: 16) {
+                        Text("E-MAIL AYARI - Android'deki gibi direkt gönderir").font(.caption).bold()
+                        TextField("Gmail adresin", text: $userGmail).textFieldStyle(.roundedBorder).autocapitalization(.none)
+                        SecureField("Gmail Uygulama Şifresi (16 harf)", text: $gmailAppPass).textFieldStyle(.roundedBorder)
+                        Text("Google > Güvenlik > Uygulama Şifreleri'nden al, normal şifreni yazma.").font(.caption2).foregroundColor(.gray)
+                        Button("Sürüşü Kaydet + E-mail Gönder") {
+                            logger.saveDrive(ble.vehicle)
+                            mailStatus = "Gönderiliyor..."
+                            EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText()) { ok, msg in
+                                mailStatus = msg; assistant.speak(msg)
+                            }
+                        }.buttonStyle(.borderedProminent)
+                        Text(mailStatus).font(.caption)
+                        Text("Kayıtlı Sürüş: \(logger.drives.count)").font(.caption)
+                        Button("Kamerayı Aç") { showCamera = true }
+                        Text("Cihaz: JFIND JF327").font(.caption)
+                        Text(ble.status).font(.caption)
+                    }.padding()
                 }.tabItem { Label("Ayarlar", systemImage: "gear") }.tag(4)
             }
             VStack {
@@ -498,13 +516,6 @@ struct ContentView: View {
             }.padding().background(Color(red: 0.05, green: 0.1, blue: 0.2))
         }
         .sheet(isPresented: $showCamera) { CameraView() }
-        .sheet(isPresented: $showMail) {
-            if MFMailComposeViewController.canSendMail() {
-                MailView(csv: logger.csvText()) { showMail = false }
-            } else {
-                Text("Mail göndermek için iPhone'a bir mail hesabı eklemen lazım Sinan. Ama verin telefona kaydedildi, kaybolmadı.").padding()
-            }
-        }
         .onAppear {
             assistant.onTool = { tool, params in
                 if tool == "playMusic" {
@@ -514,17 +525,20 @@ struct ContentView: View {
                 if tool == "openCamera" { showCamera = true }
                 if tool == "closeCamera" { showCamera = false }
                 if tool == "showMap" { selectedTab = 1 }
-                if tool == "sendMail" { logger.saveDrive(ble.vehicle); showMail = true }
                 if tool == "saveDrive" { logger.saveDrive(ble.vehicle) }
+                if tool == "sendMailDirect" {
+                    logger.saveDrive(ble.vehicle)
+                    EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText()) { ok, msg in
+                        mailStatus = msg; assistant.speak(msg)
+                    }
+                }
                 if tool == "frenAnalizi" { showFrenAnaliz = true }
             }
             assistant.getVehicle = { ble.vehicle }
             assistant.getHistory = { logger.summaryForAI() }
-            // Otomatik kayıt: arabaya bağlıyken her 60 saniyede 1 kayıt al
+            assistant.getEmailCSV = { logger.csvText() }
             Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
-                if ble.vehicle.connected && ble.vehicle.rpm > 0 {
-                    logger.saveDrive(ble.vehicle)
-                }
+                if ble.vehicle.connected && ble.vehicle.rpm > 0 { logger.saveDrive(ble.vehicle) }
             }
         }
     }
