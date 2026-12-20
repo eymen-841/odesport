@@ -1,5 +1,6 @@
 // ODESport - iPhone Tam Sürüm - JFIND JF327
 // Android'deki gibi direkt mail - Mail ekrani acilmaz
+// Android gibi surekli dinleme + kapanma duzeltmesi + ozetli mail
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -77,6 +78,18 @@ class DriveLogger: ObservableObject {
         s += "ORTALAMA hararet:\(avgCool) ortalama voltaj:\(String(format: "%.2f", avgVolt)) ilk kayit voltaj:\(String(format: "%.2f", firstVolt)) son kayit voltaj:\(String(format: "%.2f", lastVolt))\n"
         return s
     }
+    // YENI - Android'deki gibi ozetli mail metni
+    func summaryEmail() -> String {
+        if drives.isEmpty { return "Henuz kayitli surus yok." }
+        let last = drives.suffix(50)
+        let maxRpm = last.map { $0.rpm }.max() ?? 0
+        let maxSpeed = last.map { $0.speed }.max() ?? 0
+        let avgCool = last.map { $0.coolant }.reduce(0, +) / max(1, last.count)
+        let avgVolt = last.map { $0.voltage }.reduce(0, +) / Double(max(1, last.count))
+        let first = last.first?.date ?? ""
+        let lastDate = last.last?.date ?? ""
+        return "Odesport Sefer Ozeti\nBaslangic: \(first)\nBitis: \(lastDate)\nKayit sayisi: \(last.count)\nMaksimum hiz: \(maxSpeed) km/h\nMaksimum devir: \(maxRpm) rpm\nOrtalama hararet: \(avgCool) C\nOrtalama voltaj: \(String(format: "%.1f", avgVolt)) V\nSon yakit: %\(Int(last.last?.fuelLevel ?? 0))\n"
+    }
     func csvText() -> String {
         var csv = "tarih,hararet,voltaj,yakit,devir,hiz,vites,klima,yuk,gaz\n"
         for d in drives { csv += "\(d.date),\(d.coolant),\(d.voltage),\(d.fuelLevel),\(d.rpm),\(d.speed),\(d.gear),\(d.klima),\(d.load),\(d.throttle)\n" }
@@ -86,7 +99,7 @@ class DriveLogger: ObservableObject {
 
 // ---------- DIREKT MAIL ----------
 class EmailSender {
-    static func send(to gmail: String, appPassword: String, csv: String, completion: @escaping (Bool, String) -> Void) {
+    static func send(to gmail: String, appPassword: String, csv: String, summary: String = "", completion: @escaping (Bool, String) -> Void) {
         guard !gmail.isEmpty, !appPassword.isEmpty else {
             completion(false, "Once Ayarlar'a Gmail adresini ve uygulama sifreni yazman lazim Sinan.")
             return
@@ -122,7 +135,7 @@ class EmailSender {
             sendLine("MAIL FROM:<\(gmail)>"); _ = readLine()
             sendLine("RCPT TO:<\(gmail)>"); _ = readLine()
             sendLine("DATA"); _ = readLine()
-            let body = "To: \(gmail)\r\nSubject: ODESport Surus Kaydi\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSurus verilerin ektedir Sinan.\n\n\(csv)\r\n.\r\n"
+            let body = "To: \(gmail)\r\nSubject: Odesport Sefer Ozeti\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\(summary)\nDetayli veriler:\n\(csv)\r\n.\r\n"
             sendLine(body); let dataResp = readLine()
             sendLine("QUIT"); out.close(); inp.close()
             DispatchQueue.main.async {
@@ -256,7 +269,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
                 DispatchQueue.main.async { self.vehicle.gear = gear }
             }
         }
-        // DEGISIKLIK - VITES TAHMINI 5-6 EKLENDI + D - 3 GOSTERIMI
         if self.vehicle.speed > 3 && self.vehicle.rpm > 0 {
             let o = Double(self.vehicle.rpm) / Double(self.vehicle.speed)
             let tahmin = o > 70 ? "1" : o > 42 ? "2" : o > 27 ? "3" : o > 20 ? "4" : o > 15 ? "5" : "6"
@@ -297,8 +309,8 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 }
 
-// ---------- ASİSTAN - KAMERA + SEKME + MIKROFON KAPAT + SICAK SES ----------
-class AIAssistant: NSObject, ObservableObject {
+// ---------- ASİSTAN - SUREKLI DINLEME + KAPANMA DUZELTMESI + SICAK SES ----------
+class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false
     @Published var lastHeard = ""
     @Published var lastAnswer = ""
@@ -306,6 +318,7 @@ class AIAssistant: NSObject, ObservableObject {
     var getVehicle: (() -> VehicleData)?
     var getHistory: (() -> String)?
     var getEmailCSV: (() -> String)?
+    var getEmailSummary: (() -> String)?
     private let synth = AVSpeechSynthesizer()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "tr-TR"))
     private var audioEngine = AVAudioEngine()
@@ -313,7 +326,19 @@ class AIAssistant: NSObject, ObservableObject {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var isFinishing = false
     private var silenceTimer: Timer?
+    // YENI - Android gibi surekli dinleme
+    private var continuousMode = false
+    private var userStoppedMic = false
+    override init() { super.init(); synth.delegate = self }
+    // Konusma bitince mikrofonu tekrar ac - kapanmayi onler
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        if continuousMode && !userStoppedMic {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.listen() }
+        }
+    }
     func speak(_ text: String) {
+        // YENI - Konusurken mikrofonu sessizce durdur, kavga olmasin, uygulama atmasin
+        stopListeningInternal()
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
         try? session.setActive(true)
@@ -325,41 +350,61 @@ class AIAssistant: NSObject, ObservableObject {
         } else {
             u.voice = AVSpeechSynthesisVoice(language: "tr-TR")
         }
-        u.rate = 0.47
-        u.pitchMultiplier = 1.08
+        // YENI - Daha yavas, daha dogal ton
+        u.rate = 0.45
+        u.pitchMultiplier = 1.02
         u.volume = 1.0
-        u.preUtteranceDelay = 0.15
-        u.postUtteranceDelay = 0.2
+        u.preUtteranceDelay = 0.2
+        u.postUtteranceDelay = 0.25
         synth.speak(u)
         DispatchQueue.main.async { self.lastAnswer = text }
     }
-    func stopListening(speakText: Bool = true) {
-        guard isListening else { return }
+    // Ic kullanim - konusurken mikrofonu kapat ama surekli modu bozma
+    private func stopListeningInternal() {
         isFinishing = true
-        DispatchQueue.main.async {
-            self.silenceTimer?.invalidate()
-            self.isListening = false
-            self.recognitionTask?.cancel(); self.recognitionTask = nil
-            self.audioEngine.stop()
-            self.audioEngine.inputNode.removeTap(onBus: 0)
-            self.request?.endAudio(); self.request = nil
-            if speakText { self.speak("Mikrofon kapatıldı Sinan.") }
+        silenceTimer?.invalidate()
+        isListening = false
+        recognitionTask?.cancel(); recognitionTask = nil
+        if audioEngine.isRunning { audioEngine.stop() }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        request?.endAudio(); request = nil
+    }
+    func stopListening(speakText: Bool = true) {
+        userStoppedMic = true
+        continuousMode = false
+        stopListeningInternal()
+        if speakText {
+            // Mikrofonu kapattik, tekrar acma - didFinish tetiklenmesin diye kisa bekle
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                self.speak("Mikrofon kapatıldı Sinan.")
+                self.userStoppedMic = true
+                self.continuousMode = false
+            }
         }
     }
     func toggleMic() {
-        if isListening { stopListening() } else { listen() }
+        if isListening || continuousMode {
+            stopListening()
+        } else {
+            userStoppedMic = false
+            continuousMode = true
+            listen()
+        }
     }
     func listen() {
         guard !isListening else { return }
+        // Eger kullanici kapat dediyse acma
+        if userStoppedMic && !continuousMode { return }
         isListening = true
         isFinishing = false
-        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         recognitionTask?.cancel(); recognitionTask = nil
-        audioEngine.stop(); audioEngine.inputNode.removeTap(onBus: 0); request = nil
+        if audioEngine.isRunning { audioEngine.stop() }
+        audioEngine.inputNode.removeTap(onBus: 0); request = nil
         SFSpeechRecognizer.requestAuthorization { _ in }
         AVAudioSession.sharedInstance().requestRecordPermission { _ in }
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
+        // Ayni kategori, surekli degistirme - kapanmanin sebebi buydu
+        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
         try? session.setActive(true, options: .notifyOthersOnDeactivation)
         audioEngine = AVAudioEngine()
         request = SFSpeechAudioBufferRecognitionRequest()
@@ -380,7 +425,10 @@ class AIAssistant: NSObject, ObservableObject {
                 self.audioEngine.stop(); input.removeTap(onBus: 0)
                 self.request?.endAudio(); self.request = nil
                 if !text.isEmpty { self.lastHeard = text; self.handleCommand(text) }
-                else { self.speak("Sinan, seni duyamadim, tekrar soyler misin?") }
+                else if self.continuousMode && !self.userStoppedMic {
+                    // Bos dinleme - tekrar dinle, kapanma
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.listen() }
+                }
             }
         }
         recognitionTask = recognizer?.recognitionTask(with: req) { res, error in
@@ -393,17 +441,18 @@ class AIAssistant: NSObject, ObservableObject {
                 }
                 DispatchQueue.main.async {
                     self.silenceTimer?.invalidate()
-                    self.silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { _ in finish(with: lastText) }
+                    // 2.2 sn sessizlik = cumle bitti
+                    self.silenceTimer = Timer.scheduledTimer(withTimeInterval: 2.2, repeats: false) { _ in finish(with: lastText) }
                 }
             }
             if res?.isFinal == true { finish(with: lastText) }
             if error != nil { finish(with: lastText) }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { if self.isListening { finish(with: lastText) } }
+        // YENI - 20 sn'de kapatma yok, Android gibi hep dinle
     }
     func handleCommand(_ text: String) {
         let t = text.lowercased()
-        if t.contains("mikrofonu kapat") || t.contains("mikrofon kapat") || t.contains("dinlemeyi") { speak("Mikrofon kapatıldı Sinan."); return }
+        if t.contains("mikrofonu kapat") || t.contains("mikrofon kapat") || t.contains("dinlemeyi") { speak("Mikrofon kapatıldı Sinan."); userStoppedMic = true; continuousMode = false; return }
         if t.contains("genel") && (t.contains("sekme") || t.contains("geç") || t.contains("aç")) { onTool?("showTab", ["index": 0]); speak("Genel sekmesine geçiyorum."); return }
         if t.contains("harita") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 1]); speak("Harita açılıyor."); return }
         if t.contains("motor") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 2]); speak("Motor sekmesine geçiyorum."); return }
@@ -436,9 +485,10 @@ class AIAssistant: NSObject, ObservableObject {
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(cleanKey)") else { speak("Anahtar hatası var."); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
-            "system_instruction": ["parts": [["text": "Sen Sinan'in yol arkadasi, samimi bir dostusun, abi gibi konus. Kullaniciya Sinan diye hitap et ama her cumleye Sinan diye baslama. Turkce, sicak, dogal, sohbet eder gibi konus. Kisa cumleler kur, madde madde anlatma, anlatir gibi anlat. Arada moral ver: Gayet iyi gidiyorsun, merak etme gibi. Spor tesisi, uyelik, tesis veya Odesport gibi konulardan bahsetme, kendini oyle tanitma. Kullanicinin sorusuna odaklan, gerektiginde detayli acikla. KRITIK KURAL: Sayisal degerleri SADECE arac verisinden ve gecmis suruslerden al. Veride olmayan bir degeri ASLA tahmin etme veya turetme; yoksa acikca bu veri yok de. Analiz sorusunda trend yorumla: hararet stabil mi, voltaj dusuyor mu, yuksek devir kullanimi var mi?"]]],
+            // YENI - Android gibi: kisa, sohbet gibi, sonunda soru sor
+            "system_instruction": ["parts": [["text": "Sen Sinan'in yol arkadasi, samimi bir dostusun, abi gibi konus. Kullaniciya Sinan diye hitap et ama her cumleye Sinan diye baslama. Turkce, sicak, dogal, sohbet eder gibi konus. Cok kisa cevap ver, en fazla 3-4 kisa cumle. Madde madde anlatma, uzun anlatma. Hani, bak, yani gibi sohbet kelimeleri kullan. Arada moral ver: Harika bir gun olsun, gayet iyi gidiyorsun, merak etme gibi. Cevabin sonunda mutlaka sohbeti devam ettiren bir soru sor: Begendin mi? Baska bir sey ister misin? Devam edelim mi? gibi. Spor tesisi, uyelik, tesis veya Odesport gibi konulardan bahsetme, kendini oyle tanitma. Kullanicinin sorusuna odaklan. KRITIK KURAL: Sayisal degerleri SADECE arac verisinden ve gecmis suruslerden al. Veride olmayan bir degeri ASLA tahmin etme veya turetme; yoksa acikca bu veri yok de. Analiz sorusunda trend yorumla: hararet stabil mi, voltaj dusuyor mu, yuksek devir kullanimi var mi?"]]],
             "contents": [["parts": [["text": fullPrompt]]]],
-            "generationConfig": ["maxOutputTokens": 500]
+            "generationConfig": ["maxOutputTokens": 350]
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         speak("Bakıyorum Sinan...")
@@ -535,7 +585,7 @@ struct ContentView: View {
                         Button("Sürüşü Kaydet + E-mail Gönder") {
                             logger.saveDrive(ble.vehicle)
                             mailStatus = "Gönderiliyor..."
-                            EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText()) { ok, msg in
+                            EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText(), summary: logger.summaryEmail()) { ok, msg in
                                 mailStatus = msg; assistant.speak(msg)
                             }
                         }.buttonStyle(.borderedProminent)
@@ -572,7 +622,7 @@ struct ContentView: View {
                 if tool == "saveDrive" { logger.saveDrive(ble.vehicle) }
                 if tool == "sendMailDirect" {
                     logger.saveDrive(ble.vehicle)
-                    EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText()) { ok, msg in
+                    EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText(), summary: logger.summaryEmail()) { ok, msg in
                         mailStatus = msg; assistant.speak(msg)
                     }
                 }
@@ -581,6 +631,7 @@ struct ContentView: View {
             assistant.getVehicle = { ble.vehicle }
             assistant.getHistory = { logger.summaryForAI() }
             assistant.getEmailCSV = { logger.csvText() }
+            assistant.getEmailSummary = { logger.summaryEmail() }
             Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
                 if ble.vehicle.connected && ble.vehicle.rpm > 0 { logger.saveDrive(ble.vehicle) }
             }
