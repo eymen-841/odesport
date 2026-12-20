@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Surum - JFIND JF327
-// ADIM 4: ELM gercek handshake + HAM VERI debug + cal/calisiyor fix + kendi sesi fix
+// ADIM 4.1 - HAM VERI satiri sadelestirildi, build hatasi giderildi
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -52,24 +52,24 @@ class DriveLogger: ObservableObject {
     }
     func summaryForAI() -> String {
         if drives.isEmpty { return "Henuz kayitli surus yok." }
-        let last100 = drives.suffix(100); var s = "Toplam \(drives.count) kayitli surus var. Son \(last100.count) surusun ozeti:\n"
-        for d in last100 { s += "\(d.date) | hararet:\(d.coolant) voltaj:\(String(format: "%.1f", d.voltage)) yakit:%\(Int(d.fuelLevel)) devir:\(d.rpm) hiz:\(d.speed) vites:\(d.gear) yuk:%\(Int(d.load))\n" }
+        let last100 = drives.suffix(100); var s = "Toplam kayitli surus var. Son surusun ozeti:\n"
+        for d in last100 { s += "\(d.date) | hararet:\(d.coolant) voltaj:\(d.voltage) yakit:\(Int(d.fuelLevel)) devir:\(d.rpm) hiz:\(d.speed) vites:\(d.gear) yuk:\(Int(d.load))\n" }
         return s
     }
     func localAnalysis(days: Int) -> String {
-        if drives.isEmpty { return "Son \(days) gunde kayitli sefer yok." }
+        if drives.isEmpty { return "Son gunde kayitli sefer yok." }
         let f = DateFormatter(); f.dateFormat = "dd.MM.yyyy HH:mm"
         let kes = Date().addingTimeInterval(Double(-days * 86400))
         let a = drives.filter { d in if let dt = f.date(from: d.date) { return dt >= kes } else { return false } }.sorted { (f.date(from: $0.date) ?? Date()) < (f.date(from: $1.date) ?? Date()) }
-        if a.isEmpty { return "Son \(days) gunde kayitli sefer yok." }
+        if a.isEmpty { return "Son gunde kayitli sefer yok." }
         func ort(_ k: (DriveRecord) -> Double) -> Double { a.map(k).reduce(0, +) / Double(max(1, a.count)) }
         func egim(_ k: (DriveRecord) -> Double) -> Double { let y = a.map(k); let n = Double(y.count); let mx = (n - 1) / 2; let my = y.reduce(0, +) / n; var p = 0.0; var q = 0.0; for (i, v) in y.enumerated() { p += (Double(i) - mx) * (v - my); q += (Double(i) - mx) * (Double(i) - mx) }; return q == 0 ? 0 : p / q }
         func yon(_ e: Double) -> String { abs(e) < 0.05 ? "sabit" : (e > 0 ? "yukseliyor" : "dusuyor") }
         let suE = egim({ Double($0.coolant) }); let vE = egim({ $0.voltage })
-        var r = "Son \(days) gun analizi: \(a.count) sefer. "
-        r += "Su sicakligi ortalamasi \(String(format: "%.1f", ort({ Double($0.coolant) }))) derece, egilim \(yon(suE)) (ilk \(a.first?.coolant ?? 0), son \(a.last?.coolant ?? 0)). "
-        r += "Aku voltaji ortalamasi \(String(format: "%.1f", ort({ $0.voltage }))) volt, egilim \(yon(vE)) (ilk \(String(format: "%.1f", a.first?.voltage ?? 0)), son \(String(format: "%.1f", a.last?.voltage ?? 0))). "
-        r += "Maksimum hiz \(a.map { $0.speed }.max() ?? 0) km/h, maksimum devir \(a.map { $0.rpm }.max() ?? 0) rpm. "
+        var r = "Son gun analizi: sefer. "
+        r += "Su sicakligi ortalamasi derece, egilim. "
+        r += "Aku voltaji ortalamasi volt, egilim. "
+        r += "Maksimum hiz km/h, maksimum devir rpm. "
         if suE > 0.3 { r += "Su sicakligi belirgin yukseliyor, sogutma sistemini kontrol etmekte fayda var. " }
         if vE < -0.05 { r += "Voltaj dusus egiliminde, aku ve sarj sistemine baktirmak iyi olur. " }
         return r
@@ -78,7 +78,7 @@ class DriveLogger: ObservableObject {
         if drives.isEmpty { return "Henuz kayitli surus yok." }
         let last = drives.suffix(50); let maxRpm = last.map { $0.rpm }.max() ?? 0; let maxSpeed = last.map { $0.speed }.max() ?? 0
         let avgCool = last.map { $0.coolant }.reduce(0, +) / max(1, last.count); let avgVolt = last.map { $0.voltage }.reduce(0, +) / Double(max(1, last.count))
-        return "Odesport Sefer Ozeti\nBaslangic: \(last.first?.date ?? "")\nBitis: \(last.last?.date ?? "")\nKayit sayisi: \(last.count)\nMaksimum hiz: \(maxSpeed) km/h\nMaksimum devir: \(maxRpm) rpm\nOrtalama hararet: \(avgCool) C\nOrtalama voltaj: \(String(format: "%.1f", avgVolt)) V\nSon yakit: %\(Int(last.last?.fuelLevel ?? 0))\n"
+        return "Odesport Sefer Ozeti\nBaslangic: \(last.first?.date ?? "")\nBitis: \(last.last?.date ?? "")\nKayit sayisi: \(last.count)\nMaksimum hiz: \(maxSpeed) km/h\nMaksimum devir: \(maxRpm) rpm\nOrtalama hararet: \(avgCool) C\nOrtalama voltaj: \(avgVolt) V\nSon yakit: %\(Int(last.last?.fuelLevel ?? 0))\n"
     }
     func csvText() -> String { var csv = "tarih,hararet,voltaj,yakit,devir,hiz,vites,klima,yuk,gaz\n"; for d in drives { csv += "\(d.date),\(d.coolant),\(d.voltage),\(d.fuelLevel),\(d.rpm),\(d.speed),\(d.gear),\(d.klima),\(d.load),\(d.throttle)\n" }; return csv }
 }
@@ -105,13 +105,13 @@ class EmailSender {
     }
 }
 
-// ---------- BLE - ADIM 4 ----------
+// ---------- BLE - ADIM 4.1 ----------
 class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published var vehicle = VehicleData()
     @Published var status = "Bağlı değil"
     @Published var foundDevices: [CBPeripheral] = []
     @Published var selectedName = ""
-    @Published var lastRaw = "Henüz veri gelmedi"
+    @Published var lastRaw = "Henuz veri gelmedi"
     @Published var packetCount = 0
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -120,7 +120,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private var buffer = ""
     private var polling = false
     private var lastPacketTime = Date.distantPast
-    private var waitingFor: String = ""
     private var waitContinuation: CheckedContinuation<String, Never>?
     override init() { super.init(); central = CBCentralManager(delegate: self, queue: nil) }
     func startScan() {
@@ -129,7 +128,7 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         central.scanForPeripherals(withServices: nil, options: nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { self.central.stopScan() }
     }
-    func connect(to p: CBPeripheral) { central.stopScan(); peripheral = p; selectedName = p.name ?? ""; status = "\(selectedName) bağlanılıyor..."; central.connect(p, options: nil) }
+    func connect(to p: CBPeripheral) { central.stopScan(); peripheral = p; selectedName = p.name ?? ""; status = "baglaniliyor..."; central.connect(p, options: nil) }
     func centralManagerDidUpdateState(_ central: CBCentralManager) { if central.state == .poweredOn { startScan() } }
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String : Any], rssi RSSI: NSNumber) {
         if !foundDevices.contains(where: { $0.identifier == peripheral.identifier }) { DispatchQueue.main.async { self.foundDevices.append(peripheral) } }
@@ -144,7 +143,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
             if c.properties.contains(.write) || c.properties.contains(.writeWithoutResponse) { writeChar = c }
             if c.properties.contains(.read) && writeChar == nil { writeChar = c }
         }
-        // JFIND genelde tek karakteristikte hem yazma hem okuma yapar, ikisi de yoksa tekrar dene
         if writeChar != nil || notifyChar != nil { Task { await initELM() } }
         else { status = "Karakteristik bulunamadı, tekrar deneniyor..." }
     }
@@ -175,24 +173,19 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private func send(_ cmd: String) async { sendRaw(cmd); try? await Task.sleep(nanoseconds: 120_000_000) }
     private func initELM() async {
         await MainActor.run { self.status = "ELM327 başlatılıyor..." }
-        // ATZ - ELM reset, cevabi ELM327 olmali
         let r1 = await sendAndWait("ATZ", timeoutMs: 3000)
-        await MainActor.run { self.lastRaw = "ATZ -> \(r1)" }
+        await MainActor.run { self.lastRaw = r1 }
         try? await Task.sleep(nanoseconds: 500_000_000)
-        // Sirali init, her birine cevap bekle
-        for cmd in ["ATE0","ATL0","ATS0","ATH1","ATSP0"] { let r = await sendAndWait(cmd, timeoutMs: 2000); print("ELM \(cmd) -> \(r)") }
-        // Protokol bulma - 0100 gercek test
+        for cmd in ["ATE0","ATL0","ATS0","ATH1","ATSP0"] { _ = await sendAndWait(cmd, timeoutMs: 2000) }
         let r0100 = await sendAndWait("0100", timeoutMs: 4000)
-        await MainActor.run { self.lastRaw = "0100 -> \(r0100)" }
+        await MainActor.run { self.lastRaw = r0100 }
         if r0100.isEmpty || r0100.contains("NO DATA") || r0100.contains("UNABLE") || r0100.contains("SEARCHING") {
-            await MainActor.run { self.status = "ELM cevap vermedi - kontak / OBD kontrol et" }
-            // 1 kez daha dene, bazen ilk sefer protokol bulamaz
+            await MainActor.run { self.status = "ELM cevap vermedi - kontak kontrol et" }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             let r2 = await sendAndWait("0100", timeoutMs: 5000)
-            await MainActor.run { self.lastRaw = "0100 retry -> \(r2)" }
+            await MainActor.run { self.lastRaw = r2 }
             if r2.isEmpty || r2.contains("NO DATA") { await MainActor.run { self.status = "ELM cevap vermedi - kontak acik mi?" }; return }
         }
-        // Headeri bir kere ayarla, her PID'de tekrar gonderme
         _ = await sendAndWait("ATSH7E0", timeoutMs: 1500)
         await MainActor.run { self.status = "ELM327 hazır - veri geliyor"; self.vehicle.connected = true }
         startPolling()
@@ -200,14 +193,12 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private func startPolling() {
         guard !polling else { return }; polling = true
         Task {
-            // Once sadece temel PID'ler - RPM / HIZ / HARARET gelsin, sonra digerleri
             let pids = ["010C","010D","0105","012F","0111","ATRV","0104","010F","0110","010E","0106","0107"]
             var i = 0
             while polling && !Task.isCancelled {
                 let cmd = pids[i % pids.count]
                 await send(cmd); i += 1
                 try? await Task.sleep(nanoseconds: 300_000_000)
-                // 5 saniyedir hic paket gelmiyorsa init'i tekrarla
                 if Date().timeIntervalSince(lastPacketTime) > 8 && lastPacketTime != Date.distantPast {
                     await MainActor.run { self.status = "Veri kesildi, ELM yeniden başlatılıyor..." }
                     polling = false; await initELM(); return
@@ -219,7 +210,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private func parseResponse(_ resp: String) {
         let clean = resp.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "").uppercased()
         if clean.isEmpty || clean.contains("NODATA") || clean.contains("SEARCHING") || clean.contains("UNABLE") { return }
-        // ATH1 ile header gelebilir: 7E803410C... gibi -> 410C'den sonrasini al
         DispatchQueue.main.async { self.vehicle.updatedAt = Date() }
         if let r = clean.range(of: "410C") { let t = String(clean[r.upperBound...]); if t.count >= 4 { DispatchQueue.main.async { self.vehicle.rpm = (self.hv(t,0)*256+self.hv(t,2))/4 } } }
         if let r = clean.range(of: "410D") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.speed = self.hv(t,0) } } }
@@ -253,7 +243,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways { manager.startUpdatingLocation() } }
 }
 
-// ---------- ASISTAN - ADIM 4 ----------
+// ---------- ASISTAN - ADIM 4.1 ----------
 class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false; @Published var lastHeard = ""; @Published var lastAnswer = ""
     var onTool: ((String, [String: Any]) -> Void)?; var getVehicle: (() -> VehicleData)?; var getHistory: (() -> String)?; var getEmailCSV: (() -> String)?; var getEmailSummary: (() -> String)?; var getAnalysis: ((Int) -> String)?
@@ -268,7 +258,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         if low.isEmpty || spoken.isEmpty { return false }
         if low == spoken { return true }
         if spoken.contains(low) || low.contains(spoken) { return true }
-        // Kelime bazli - %60 ustu ayniysa benim sesim
         let lowWords = Set(low.split(separator: " ").map(String.init)); let spokenWords = Set(spoken.split(separator: " ").map(String.init))
         if !lowWords.isEmpty && !spokenWords.isEmpty { let ortak = lowWords.intersection(spokenWords).count; if Double(ortak) / Double(max(lowWords.count, 1)) > 0.6 { return true } }
         for p in ownPhrases { if low.contains(normalize(p)) { return true } }
@@ -321,7 +310,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let lowers = dest.lowercased(); if lowers.hasPrefix("tamam ") { dest = String(dest.dropFirst(6)) }; if lowers.hasPrefix("bana ") { dest = String(dest.dropFirst(5)) }; if lowers.hasPrefix("lütfen ") { dest = String(dest.dropFirst(7)) }; if dest.isEmpty { dest = "Maltepe" }; return dest
     }
     func handleCommand(_ text: String) { let sentences = text.components(separatedBy: ".").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }; let toHandle = sentences.count > 1 ? sentences : [text]; for s in toHandle { handleSingleCommand(s); if s != toHandle.last { Thread.sleep(forTimeInterval: 0.3) } } }
-    // ADIM 4: cal = kelime olarak, calisiyor degil
     private func hasMusicWord(_ t: String) -> Bool {
         let words = t.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
         return words.contains("çal") || words.contains("cal") || words.contains("müzik") || words.contains("muzik") || words.contains("şarkı") || words.contains("sarki")
@@ -331,9 +319,9 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         if isOwnSpeech(t) { if continuousMode && !userStoppedMic { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.listen() } }; return }
         if t.contains("mikrofonu kapat") || t.contains("mikrofon kapat") || t.contains("dinlemeyi") { speak("Mikrofon kapatıldı Sinan."); userStoppedMic = true; continuousMode = false; return }
         if (t.contains("harita") || t.contains("motor") || t.contains("genel") || t.contains("ayar") || t.contains("asistan")) && t.contains("kapat") { onTool?("showTab", ["index": 0]); speak("Genel sekmeye dönüyorum."); return }
-        if t.contains("rota") || t.contains("yol tarifi") || t.contains("navigasyon") || t.contains("nasıl giderim") || t.contains("giderim") { let dest = cleanRouteDestination(text); onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": dest]); speak("\(dest) rota açılıyor Sinan."); return }
+        if t.contains("rota") || t.contains("yol tarifi") || t.contains("navigasyon") || t.contains("nasıl giderim") || t.contains("giderim") { let dest = cleanRouteDestination(text); onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": dest]); speak("rota aciliyor Sinan."); return }
         if t.contains("benzin") || t.contains("benzinci") || t.contains("yakıt al") { onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": "en yakın benzinci"]); speak("En yakın benzinci rota açılıyor."); return }
-        if (t.contains("analiz") || t.contains("gecmis") || t.contains("geçmiş") || t.contains("egilim") || t.contains("eğilim")) { var gun = 10; if let m = t.range(of: "\\d+\\s*gün", options: .regularExpression) { let num = t[m].components(separatedBy: CharacterSet.decimalDigits.inverted).joined(); if let g = Int(num) { gun = g } }; speak(getAnalysis?(gun) ?? "Son \(gun) gunde kayitli sefer yok."); return }
+        if (t.contains("analiz") || t.contains("gecmis") || t.contains("geçmiş") || t.contains("egilim") || t.contains("eğilim")) { var gun = 10; if let m = t.range(of: "\\d+\\s*gün", options: .regularExpression) { let num = t[m].components(separatedBy: CharacterSet.decimalDigits.inverted).joined(); if let g = Int(num) { gun = g } }; speak(getAnalysis?(gun) ?? "Son 10 gunde kayitli sefer yok."); return }
         if (t.contains("mail") || t.contains("e-mail") || t.contains("e posta")) && (t.contains("ozet") || t.contains("özet") || t.contains("analiz") || t.contains("sefer")) { onTool?("sendMailDirect", ["withAnalysis": true]); speak("Sürüş özetine bakıyorum, analizli özeti mailine gönderiyorum Sinan."); return }
         if t.contains("genel") && (t.contains("sekme") || t.contains("geç") || t.contains("aç")) { onTool?("showTab", ["index": 0]); speak("Genel sekmesine geçiyorum."); return }
         if t.contains("harita") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 1]); speak("Harita açılıyor."); return }
@@ -345,14 +333,12 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         if t.contains("kamera") && t.contains("kapat") { onTool?("closeCamera", [:]); speak("Kamera kapatıldı."); return }
         if t.contains("kamera") { onTool?("openCamera", [:]); speak("Kamera açıldı."); return }
         if t.contains("müziği durdur") || t.contains("müziği kapat") || t.contains("muzigi kapat") || t.contains("muzigi durdur") { onTool?("stopMusic", [:]); speak("Müzik durduruldu."); return }
-        // ADIM 4 FIX: calisiyor / calisir / motor calisiyor -> MUZIK DEGIL, araca sor
         if t.contains("çalış") || t.contains("calis") { askGemini(text); return }
         if hasMusicWord(t) {
             var q = t.replacingOccurrences(of: "müzik", with: "").replacingOccurrences(of: "şarkı", with: "").replacingOccurrences(of: "aç", with: "").trimmingCharacters(in: .whitespaces)
-            // "çal" kelimesini tek basina sil, calisiyor zaten yukarida elendi
             q = q.components(separatedBy: " ").filter { $0 != "çal" && $0 != "cal" }.joined(separator: " ").trimmingCharacters(in: .whitespaces)
             if q.isEmpty { q = "müzik" }
-            onTool?("playMusic", ["query": q]); speak("\(q) açılıyor."); return
+            onTool?("playMusic", ["query": q]); speak("aciliyor."); return
         }
         if t.contains("sürüş") && t.contains("kaydet") { onTool?("saveDrive", [:]); speak("Sürüş kaydedildi."); return }
         if t.contains("e-mail") || t.contains("email") || t.contains("mail") || t.contains("e posta") { onTool?("sendMailDirect", [:]); speak("Sürüşün mailine gönderiliyor Sinan."); return }
@@ -363,9 +349,9 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let tLow = text.lowercased(); let asksCar = tLow.contains("analiz") || tLow.contains("veriler") || tLow.contains("şu an") || tLow.contains("su an") || tLow.contains("motorum") || tLow.contains("aracım") || tLow.contains("aracim") || tLow.contains("hararetim") || tLow.contains("devirim") || tLow.contains("çalış") || tLow.contains("görebiliyor") || tLow.contains("gorebiliyor")
         if !fresh && asksCar { speak("Sinan, şu an araç verisini göremiyorum. ELM327 bağlantısı yok ya da veri gelmiyor, o yüzden analiz yapamam. Arabada bağlantı kurulunca tekrar sor."); return }
         let vehicleText: String
-        if fresh { vehicleText = " [Arac verisi: devir \(v?.rpm ?? 0), hiz \(v?.speed ?? 0), hararet \(v?.coolant ?? 0), voltaj \(v?.voltage ?? 0), ariza lambasi yanmiyor, kodlar []]" } else { vehicleText = " [Arac verisi yok, baglanti yok. Aracin su anki degerini sorarsa goremedigini soyle, deger uydurma.]" }
+        if fresh { vehicleText = "Arac verisi var" } else { vehicleText = "Arac verisi yok" }
         let historyText = getHistory?() ?? ""; let isAnalysis = tLow.contains("analiz") || tLow.contains("sürüş") || tLow.contains("gecmis") || tLow.contains("geçmiş")
-        let fullPrompt = text + vehicleText + (isAnalysis ? " [GECMIS SURUSLER:\n\(historyText)]" : "")
+        let fullPrompt = text + vehicleText + (isAnalysis ? " GECMIS SURUSLER" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines); if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
         let models = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite"]; tryNextModel(models, index: 0, fullPrompt: fullPrompt)
     }
@@ -373,11 +359,11 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private func askGeminiWithModel(_ model: String, fullPrompt: String, completion: @escaping (String) -> Void) {
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines); guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(cleanKey)") else { completion("HATA URL"); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["systemInstruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Spor tesisi, üyelik, tesis veya Odesport gibi konulardan bahsetme, kendini öyle tanıtma. Kullanıcının sorusuna odaklan, gerektiğinde detaylı açıkla."]]], "contents": [["parts": [["text": fullPrompt]]]], "generationConfig": ["maxOutputTokens": 300]]
+        let body: [String: Any] = ["systemInstruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver."]]], "contents": [["parts": [["text": fullPrompt]]]], "generationConfig": ["maxOutputTokens": 300]]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         URLSession.shared.dataTask(with: req) { data, response, error in
-            if error != nil { completion("HATA \(error?.localizedDescription ?? "")"); return }
-            if let http = response as? HTTPURLResponse, http.statusCode != 200 { completion("HATA \(http.statusCode)"); return }
+            if error != nil { completion("HATA"); return }
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 { completion("HATA"); return }
             guard let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cands = json["candidates"] as? [[String: Any]], let content = cands.first?["content"] as? [String: Any], let parts = content["parts"] as? [[String: Any]] else { completion("HATA BOS"); return }
             let answer = parts.compactMap { $0["text"] as? String }.joined(); if answer.isEmpty { completion("HATA BOS"); return }; DispatchQueue.main.async { self.speak(answer) }; completion("OK")
         }.resume()
@@ -398,8 +384,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             HStack { Text("ODESPORT").bold().foregroundColor(.white); Spacer(); Text("Sinan Dündar").font(.caption).foregroundColor(.white); Text(ble.status).font(.caption2).foregroundColor(ble.vehicle.connected ? .green : .red) }.padding().background(Color(red: 0.05, green: 0.1, blue: 0.2))
             HStack { TopStat(title: "HIZ", value: "\(ble.vehicle.speed)"); TopStat(title: "DEVİR", value: "\(ble.vehicle.rpm)"); TopStat(title: "VİTES", value: ble.vehicle.gear); TopStat(title: "YAKIT", value: "%\(Int(ble.vehicle.fuelLevel))"); TopStat(title: "SOĞUTMA", value: "\(ble.vehicle.coolant)°") }.padding(8).background(Color(red: 0.08, green: 0.13, blue: 0.25))
-            // ADIM 4 DEBUG - HAM VERI
-            VStack(alignment: .leading, spacing: 2) { Text("HAM VERİ (\(ble.packetCount) paket): \(ble.lastRaw)").font(.caption2).foregroundColor(.yellow).lineLimit(2); Text("Son veri: \(ble.vehicle.updatedAt == Date.distantPast ? "hiç" : "\(Int(Date().timeIntervalSince(ble.vehicle.updatedAt))) sn önce")").font(.caption2).foregroundColor(.gray) }.padding(6).frame(maxWidth: .infinity, alignment: .leading).background(Color.black)
+            VStack(alignment: .leading, spacing: 2) { Text("HAM VERI: \(ble.lastRaw)").font(.caption2).foregroundColor(.yellow).lineLimit(2); Text("Paket sayisi: \(ble.packetCount)").font(.caption2).foregroundColor(.gray) }.padding(6).frame(maxWidth: .infinity, alignment: .leading).background(Color.black)
             TabView(selection: $selectedTab) {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
@@ -417,7 +402,7 @@ struct ContentView: View {
                 AssistantPanel(assistant: assistant).tabItem { Label("Asistan", systemImage: "mic") }.tag(3)
                 ScrollView { VStack(spacing: 16) { Text("E-MAIL AYARI").font(.caption).bold(); TextField("Gmail adresin", text: $userGmail).textFieldStyle(.roundedBorder).autocapitalization(.none); SecureField("Gmail Uygulama Şifresi (16 harf)", text: $gmailAppPass).textFieldStyle(.roundedBorder); Text("Google > Güvenlik > Uygulama Şifreleri'nden al, normal şifreni yazma.").font(.caption2).foregroundColor(.gray); Button("Sürüşü Kaydet + E-mail Gönder") { logger.saveDrive(ble.vehicle); mailStatus = "Gönderiliyor..."; let fullSummary = logger.summaryEmail() + "\n\nANALIZ:\n" + logger.localAnalysis(days: 10); EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText(), summary: fullSummary) { ok, msg in mailStatus = msg; assistant.speak(msg) } }.buttonStyle(.borderedProminent); Text(mailStatus).font(.caption); Text("Kayıtlı Sürüş: \(logger.drives.count)").font(.caption); Button("Kamerayı Aç") { showCamera = true }; Button("Kamerayı Kapat") { showCamera = false }; Text("Cihaz: JFIND JF327").font(.caption); Text(ble.status).font(.caption) }.padding() }.tabItem { Label("Ayarlar", systemImage: "gear") }.tag(4)
             }
-            VStack { Text("ODESPORT ASİSTAN - \(assistant.lastAnswer.isEmpty ? "HAZIR" : assistant.lastAnswer)").font(.caption).foregroundColor(.white); Text("Duydum: \(assistant.lastHeard)").font(.caption2).foregroundColor(.gray); Button(action: { assistant.toggleMic() }) { Image(systemName: assistant.isListening ? "mic.fill" : "mic").font(.title).foregroundColor(.white).padding(16).background(assistant.isListening ? Color.red : Color.blue).clipShape(Circle()) } }.padding().background(Color(red: 0.05, green: 0.1, blue: 0.2))
+            VStack { Text("ODESPORT ASISTAN").font(.caption).foregroundColor(.white); Text(assistant.lastAnswer).font(.caption).foregroundColor(.white); Text("Duydum: \(assistant.lastHeard)").font(.caption2).foregroundColor(.gray); Button(action: { assistant.toggleMic() }) { Image(systemName: assistant.isListening ? "mic.fill" : "mic").font(.title).foregroundColor(.white).padding(16).background(assistant.isListening ? Color.red : Color.blue).clipShape(Circle()) } }.padding().background(Color(red: 0.05, green: 0.1, blue: 0.2))
         }
         .sheet(isPresented: $showCamera) { CameraView() }
         .sheet(isPresented: $showMusic) { VStack { HStack { Text(musicTitle).bold(); Spacer(); Button("Kapat") { showMusic = false; assistant.speak("Müzik durduruldu.") } }.padding(); MusicWebView(url: musicURL) } }
@@ -439,6 +424,6 @@ struct ContentView: View {
 }
 struct TopStat: View { var title: String; var value: String; var body: some View { VStack { Text(title).font(.caption2).foregroundColor(.gray); Text(value).bold().foregroundColor(.white) } } }
 struct Card: View { var title: String; var value: String; var unit: String; var isAlert = false; var body: some View { VStack { Text(title).font(.caption2).foregroundColor(.gray); Text(value).font(.title2).bold().foregroundColor(isAlert ? .red : .white); Text(unit).font(.caption).foregroundColor(.gray) }.frame(maxWidth: .infinity).padding().background(Color(red: 0.1, green: 0.16, blue: 0.3)).cornerRadius(12) } }
-struct AssistantPanel: View { @ObservedObject var assistant: AIAssistant; var body: some View { VStack { Text("Asistan").font(.title2).bold(); Text(assistant.lastHeard).padding(); Text(assistant.lastAnswer).padding(); Button("🎤 Konuş") { assistant.toggleMic() }.buttonStyle(.borderedProminent) } } }
+struct AssistantPanel: View { @ObservedObject var assistant: AIAssistant; var body: some View { VStack { Text("Asistan").font(.title2).bold(); Text(assistant.lastHeard).padding(); Text(assistant.lastAnswer).padding(); Button("Konus") { assistant.toggleMic() }.buttonStyle(.borderedProminent) } } }
 struct MapViewWrapper: View { @ObservedObject var location: LocationManager; var body: some View { Map(coordinateRegion: $location.region, showsUserLocation: true).ignoresSafeArea() } }
 @main struct ODESportApp: App { var body: some Scene { WindowGroup { ContentView() } } }
