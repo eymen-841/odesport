@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Sürüm - JFIND JF327
-// DUZELTME: systemInstruction camelCase + rota kelime kelime + hata kodu soyleme
+// DUZELTME: systemInstruction camelCase + rota kelime kelime + 4 model sirayla dene (404'e takilma)
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -548,12 +548,19 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let fullPrompt = text + " " + vehicleText + (isAnalysis ? " [GECMIS SURUSLER:\n\(historyText)]" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
-        askGeminiWithModel("gemini-3.5-flash-lite", fullPrompt: fullPrompt) { result in
+        // 404'e takilmayalim: sirayla dene, biri acilir
+        let models = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite"]
+        tryNextModel(models, index: 0, fullPrompt: fullPrompt)
+    }
+    func tryNextModel(_ models: [String], index: Int, fullPrompt: String) {
+        if index >= models.count {
+            DispatchQueue.main.async { self.speak("Gemini hatası, hicbir model acilmadi.") }
+            return
+        }
+        askGeminiWithModel(models[index], fullPrompt: fullPrompt) { result in
             if result == "OK" { return }
-            self.askGeminiWithModel("gemini-2.0-flash", fullPrompt: fullPrompt) { result2 in
-                if result2 == "OK" { return }
-                DispatchQueue.main.async { self.speak("Gemini hatası \(result2).") }
-            }
+            // Bu model 404 verdi, bir sonrakini dene
+            self.tryNextModel(models, index: index + 1, fullPrompt: fullPrompt)
         }
     }
     // Donus: "OK" veya "HATA 400" gibi kod
@@ -572,7 +579,7 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             if error != nil { completion("HATA \(error?.localizedDescription ?? "")"); return }
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                 let errText = String(data: data ?? Data(), encoding: .utf8) ?? ""
-                print("GEMINI ERROR \(http.statusCode): \(errText.prefix(500))")
+                print("GEMINI \(model) ERROR \(http.statusCode): \(errText.prefix(500))")
                 completion("HATA \(http.statusCode)"); return
             }
             guard let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cands = json["candidates"] as? [[String: Any]], let content = cands.first?["content"] as? [String: Any], let parts = content["parts"] as? [[String: Any]], let answer = parts.first?["text"] as? String else {
