@@ -365,35 +365,49 @@ class EmailSender {
             }
             return String(data: data, encoding: .utf8) ?? ""
         }
+        func readResponse() -> String {
+            var full = ""
+            while true {
+                let line = readLine()
+                full += line
+                if line.count >= 4 {
+                    let idx = line.index(line.startIndex, offsetBy: 3)
+                    if line[idx] == " " { break }
+                    if line[idx] == "-" { continue }
+                }
+                if line.isEmpty { break }
+            }
+            return full
+        }
         func sendLine(_ s: String) {
             let d = (s + "\r\n").data(using: .utf8)!
             _ = d.withUnsafeBytes { out.write($0.bindMemory(to: UInt8.self).baseAddress!, maxLength: d.count) }
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = readLine()
+            _ = readResponse()
             sendLine("EHLO ODESport")
-            _ = readLine()
+            _ = readResponse()
             sendLine("AUTH LOGIN")
-            _ = readLine()
+            _ = readResponse()
             sendLine(Data(gmail.utf8).base64EncodedString())
-            _ = readLine()
+            _ = readResponse()
             sendLine(Data(appPassword.replacingOccurrences(of: " ", with: "").utf8).base64EncodedString())
-            let authResp = readLine()
+            let authResp = readResponse()
             if !authResp.contains("235") {
-                DispatchQueue.main.async { completion(false, "Gmail girisi olmadi. Uygulama sifreni kontrol et Sinan.") }
+                DispatchQueue.main.async { completion(false, "Gmail girisi olmadi. Kod: \(authResp)") }
                 out.close()
                 inp.close()
                 return
             }
             sendLine("MAIL FROM:<\(gmail)>")
-            _ = readLine()
+            _ = readResponse()
             sendLine("RCPT TO:<\(gmail)>")
-            _ = readLine()
+            _ = readResponse()
             sendLine("DATA")
-            _ = readLine()
+            _ = readResponse()
             let body = "To: \(gmail)\r\nSubject: Odesport Sefer Ozeti\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\(summary)\nDetayli veriler:\n\(csv)\r\n.\r\n"
             sendLine(body)
-            let dataResp = readLine()
+            let dataResp = readResponse()
             sendLine("QUIT")
             out.close()
             inp.close()
@@ -407,7 +421,6 @@ class EmailSender {
         }
     }
 }
-
 class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published var vehicle = VehicleData()
     @Published var status = "Bağlı değil"
