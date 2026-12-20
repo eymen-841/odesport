@@ -1777,4 +1777,4 @@ struct AssistantPanel: View {
         WindowGroup { ContentView() }
     }
 }
-}
+
