@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Sürüm - JFIND JF327
-// Android server.cjs 57. satir ile BIREBIR AYNI: gemini-3.5-flash-lite + ayni prompt
+// DUZELTME: systemInstruction camelCase + rota kelime kelime + hata kodu soyleme
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -307,7 +307,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 }
 
-// ---------- ASİSTAN - Android server.cjs ile birebir ayni ----------
+// ---------- ASİSTAN ----------
 class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false
     @Published var lastHeard = ""
@@ -330,7 +330,7 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private var isSpeaking = false
     private var lastHandled = ""
     private var lastHandledTime = Date.distantPast
-    private let ownPhrases = ["bakıyorum", "bakıyor", "mikrofon kapatıldı", "başka bir şey ister misin", "baska bir sey ister misin", "bir daha deneyelim", "deneyelim", "gemini şu an", "gemini su an", "gemini cevap vermedi", "hadi gidelim mi", "rota açılıyor", "genel sekmesine", "harita açılıyor", "motor sekmesine", "asistan sekmesine", "ayarlar sekmesine", "kamera açıldı", "kamera kapatıldı", "müzik durduruldu", "sürüş kaydedildi", "sürüşün mailine"]
+    private let ownPhrases = ["bakıyorum", "bakıyor", "mikrofon kapatıldı", "başka bir şey ister misin", "baska bir sey ister misin", "bir daha deneyelim", "deneyelim", "gemini şu an", "gemini su an", "gemini cevap vermedi", "gemini hatası", "hadi gidelim mi", "rota açılıyor", "genel sekmesine", "harita açılıyor", "motor sekmesine", "asistan sekmesine", "ayarlar sekmesine", "kamera açıldı", "kamera kapatıldı", "müzik durduruldu", "sürüş kaydedildi", "sürüşün mailine"]
     override init() { super.init(); synth.delegate = self }
     private func isOwnSpeech(_ text: String) -> Bool {
         let low = text.lowercased()
@@ -478,11 +478,20 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             if error != nil { finish(with: lastText) }
         }
     }
+    // ROTA: kelime kelime temizle, cumle ezberleme - "Maltepe Belediyesi'ne" bozulmayacak
     private func cleanRouteDestination(_ t: String) -> String {
-        var dest = " " + t + " "
-        let phrases = [" rota oluştur ", " rota olustur ", " rota koyar mısın ", " rota koyar misin ", " rota koy ", " rota aç ", " rota ac ", " yol tarifi ", " navigasyon ", " nasıl giderim ", " nasil giderim ", " giderim ", " bana ", " lütfen ", " lutfen ", " oluştur ", " olustur ", " koyar mısın ", " koyar misin ", " koy ", " aç ", " ac ", " gitmek istiyorum ", " gitmek ", " istiyorum "]
-        for p in phrases { dest = dest.replacingOccurrences(of: p, with: " ") }
-        return dest.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stopWords: Set<String> = ["rota", "oluştur", "olustur", "oluşturur", "olusturur", "oluştururmusun", "olustururmusun", "oluşturur", "musun", "mısın", "misin", "koyar", "koy", "aç", "ac", "yol", "tarifi", "navigasyon", "nasıl", "nasil", "giderim", "bana", "lütfen", "lutfen", "gitmek", "istiyorum", "tamam", "yap", "yapar"]
+        let tokens = t.lowercased().components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+        var kept: [String] = []
+        for tok in tokens {
+            let clean = tok.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?':"))
+            if stopWords.contains(clean) { continue }
+            if clean == "rota" || clean.hasPrefix("rota") { continue }
+            kept.append(tok)
+        }
+        var dest = kept.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        if dest.hasPrefix("tamam ") { dest = String(dest.dropFirst(6)) }
+        return dest
     }
     func handleCommand(_ text: String) {
         let t = text.lowercased()
@@ -491,6 +500,9 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             return
         }
         if t.contains("mikrofonu kapat") || t.contains("mikrofon kapat") || t.contains("dinlemeyi") { speak("Mikrofon kapatıldı Sinan."); userStoppedMic = true; continuousMode = false; return }
+        if (t.contains("harita") || t.contains("motor") || t.contains("genel") || t.contains("ayar") || t.contains("asistan")) && t.contains("kapat") {
+            onTool?("showTab", ["index": 0]); speak("Genel sekmeye dönüyorum."); return
+        }
         if t.contains("rota") || t.contains("yol tarifi") || t.contains("navigasyon") || t.contains("nasıl giderim") || t.contains("giderim") {
             var dest = cleanRouteDestination(t)
             if dest.isEmpty { dest = "Maltepe" }
@@ -536,34 +548,38 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let fullPrompt = text + " " + vehicleText + (isAnalysis ? " [GECMIS SURUSLER:\n\(historyText)]" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
-        askGeminiWithModel("gemini-3.5-flash-lite", fullPrompt: fullPrompt) { ok in
-            if !ok {
-                self.askGeminiWithModel("gemini-2.0-flash", fullPrompt: fullPrompt) { ok2 in
-                    if !ok2 {
-                        DispatchQueue.main.async { self.speak("Gemini cevap vermedi Sinan.") }
-                    }
-                }
+        askGeminiWithModel("gemini-3.5-flash-lite", fullPrompt: fullPrompt) { result in
+            if result == "OK" { return }
+            self.askGeminiWithModel("gemini-2.0-flash", fullPrompt: fullPrompt) { result2 in
+                if result2 == "OK" { return }
+                DispatchQueue.main.async { self.speak("Gemini hatası \(result2).") }
             }
         }
     }
-    private func askGeminiWithModel(_ model: String, fullPrompt: String, completion: @escaping (Bool) -> Void) {
+    // Donus: "OK" veya "HATA 400" gibi kod
+    private func askGeminiWithModel(_ model: String, fullPrompt: String, completion: @escaping (String) -> Void) {
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(cleanKey)") else { completion(false); return }
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(cleanKey)") else { completion("HATA URL"); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // KRITIK DUZELTME: REST API'de system_instruction DEGIL, systemInstruction olacak
         let body: [String: Any] = [
-            "system_instruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Spor tesisi, üyelik, tesis veya Odesport gibi konulardan bahsetme, kendini öyle tanıtma. Kullanıcının sorusuna odaklan, gerektiğinde detaylı açıkla."]]],
+            "systemInstruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Spor tesisi, üyelik, tesis veya Odesport gibi konulardan bahsetme, kendini öyle tanıtma. Kullanıcının sorusuna odaklan, gerektiğinde detaylı açıkla."]]],
             "contents": [["parts": [["text": fullPrompt]]]],
             "generationConfig": ["maxOutputTokens": 300]
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         URLSession.shared.dataTask(with: req) { data, response, error in
-            if error != nil { completion(false); return }
-            if let http = response as? HTTPURLResponse, http.statusCode != 200 { completion(false); return }
+            if error != nil { completion("HATA \(error?.localizedDescription ?? "")"); return }
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                let errText = String(data: data ?? Data(), encoding: .utf8) ?? ""
+                print("GEMINI ERROR \(http.statusCode): \(errText.prefix(500))")
+                completion("HATA \(http.statusCode)"); return
+            }
             guard let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cands = json["candidates"] as? [[String: Any]], let content = cands.first?["content"] as? [String: Any], let parts = content["parts"] as? [[String: Any]], let answer = parts.first?["text"] as? String else {
-                completion(false); return
+                completion("HATA BOS"); return
             }
             DispatchQueue.main.async { self.speak(answer) }
-            completion(true)
+            completion("OK")
         }.resume()
     }
 }
