@@ -1,28 +1,44 @@
-name: Build IPA
-
+name: Build iOS
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
-
 jobs:
   build:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Build App
+      - name: Patch project for iOS
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          xcodebuild -project ODESport.xcodeproj -scheme ODESport -sdk iphoneos -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -destination "generic/platform=iOS" build
-
-      - name: Make IPA
+          python3 -c "
+          import pathlib, os
+          p = pathlib.Path('ODESport.xcodeproj/project.pbxproj')
+          t = p.read_text()
+          t = t.replace('buildSettings = {', 'buildSettings = { SUPPORTED_PLATFORMS = iphoneos; SDKROOT = iphoneos; TARGETED_DEVICE_FAMILY = \"1,2\"; IPHONEOS_DEPLOYMENT_TARGET = 17.0;')
+          p.write_text(t)
+          s = pathlib.Path('ODESport/ContentView.swift')
+          c = s.read_text()
+          c = c.replace('NSView', 'UIView')
+          key = os.environ.get('GEMINI_API_KEY', '')
+          c = c.replace('let GEMINI_API_KEY = \"\"', f'let GEMINI_API_KEY = \"{key}\"')
+          # Model zorla 3.5-flash-lite - Android server.cjs ile ayni
+          c = c.replace('gemini-3.8-flash', 'gemini-3.5-flash-lite')
+          c = c.replace('gemini-2.0-flash', 'gemini-3.5-flash-lite')
+          s.write_text(c)
+          print('patched, key injected:', len(key) > 0)
+          "
+      - name: Build for iOS
         run: |
-          APP_PATH=$(find ~/Library/Developer/Xcode/DerivedData -name "ODESport.app" | head -n 1)
-          echo "APP: $APP_PATH"
+          xcodebuild -project ODESport.xcodeproj -scheme ODESport -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO IPHONEOS_DEPLOYMENT_TARGET=17.0 -derivedDataPath build build
+      - name: Create Payload
+        run: |
           mkdir -p Payload
-          cp -r "$APP_PATH" Payload/
+          APP=$(find build -name "ODESport.app" | head -n 1)
+          echo "Found app at $APP"
+          cp -r "$APP" Payload/
           zip -r ODESport.ipa Payload
-
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
