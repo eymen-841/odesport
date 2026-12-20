@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Sürüm - JFIND JF327
-// Android gibi: surekli dinleme + rota + 503 duzeltmesi + ozetli mail
+// DONGU KIRICI: konusurken mikrofon sagir + Bakiyorum yok + hata mesajinda soru yok
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -307,7 +307,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 }
 
-// ---------- ASİSTAN ----------
+// ---------- ASİSTAN - DONGU KIRICI ----------
 class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false
     @Published var lastHeard = ""
@@ -327,14 +327,28 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private var continuousMode = false
     private var userStoppedMic = false
     private var lastSpoken = ""
+    private var isSpeaking = false
+    private var lastHandled = ""
+    private var lastHandledTime = Date.distantPast
+    // Asistanin kendi cumleleri - bunlar duyulursa yok say, Gemini'ye sorma
+    private let ownPhrases = ["bakıyorum", "bakıyor", "mikrofon kapatıldı", "başka bir şey ister misin", "baska bir sey ister misin", "bir daha deneyelim", "deneyelim", "gemini şu an", "gemini su an", "gemini cevap vermedi", "hadi gidelim mi", "rota açılıyor", "genel sekmesine", "harita açılıyor", "motor sekmesine", "asistan sekmesine", "ayarlar sekmesine", "kamera açıldı", "kamera kapatıldı", "müzik durduruldu", "sürüş kaydedildi", "sürüşün mailine"]
     override init() { super.init(); synth.delegate = self }
+    private func isOwnSpeech(_ text: String) -> Bool {
+        let low = text.lowercased()
+        if low == lastSpoken { return true }
+        if !lastSpoken.isEmpty && (low.contains(lastSpoken) || lastSpoken.contains(low)) { return true }
+        for p in ownPhrases { if low.contains(p) { return true } }
+        return false
+    }
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        isSpeaking = false
         if continuousMode && !userStoppedMic {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.listen() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.listen() }
         }
     }
     func speak(_ text: String) {
         lastSpoken = text.lowercased()
+        isSpeaking = true
         stopListeningInternal()
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
@@ -367,6 +381,7 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     func stopListening(speakText: Bool = true) {
         userStoppedMic = true
         continuousMode = false
+        isSpeaking = false
         stopListeningInternal()
         if speakText {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
@@ -384,12 +399,14 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         } else {
             userStoppedMic = false
             continuousMode = true
+            isSpeaking = false
             listen()
         }
     }
     func listen() {
         guard !isListening else { return }
         if userStoppedMic && !continuousMode { return }
+        if isSpeaking { return }
         isListening = true
         isFinishing = false
         recognitionTask?.cancel(); recognitionTask = nil
@@ -418,17 +435,38 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 self.recognitionTask?.cancel(); self.recognitionTask = nil
                 self.audioEngine.stop(); input.removeTap(onBus: 0)
                 self.request?.endAudio(); self.request = nil
-                if !text.isEmpty { self.lastHeard = text; self.handleCommand(text) }
-                else if self.continuousMode && !self.userStoppedMic {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.listen() }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    if self.continuousMode && !self.userStoppedMic {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.listen() }
+                    }
+                    return
                 }
+                // DONGU KIRICI: kendi sesimse veya ayni cumle 5 sn icinde tekrar geldiyse yok say
+                if self.isOwnSpeech(trimmed) {
+                    if self.continuousMode && !self.userStoppedMic {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.listen() }
+                    }
+                    return
+                }
+                if trimmed.lowercased() == self.lastHandled.lowercased() && Date().timeIntervalSince(self.lastHandledTime) < 5 {
+                    if self.continuousMode && !self.userStoppedMic {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.listen() }
+                    }
+                    return
+                }
+                self.lastHandled = trimmed
+                self.lastHandledTime = Date()
+                self.lastHeard = trimmed
+                self.handleCommand(trimmed)
             }
         }
         recognitionTask = recognizer?.recognitionTask(with: req) { res, error in
+            if self.isSpeaking { return }
             if let t = res?.bestTranscription.formattedString, !t.isEmpty {
                 lastText = t
                 let low = t.lowercased()
-                if low.contains("bakıyorum") || low.contains("bakıyor") || low.contains("mikrofon kapatıldı") || low == self.lastSpoken { return }
+                if self.isOwnSpeech(low) { return }
                 if low.contains("mikrofonu kapat") || low.contains("mikrofon kapat") || low.contains("dinlemeyi durdur") || low.contains("dinlemeyi kapat") || low.contains("sus") {
                     self.stopListening(speakText: true)
                     return
@@ -444,6 +482,10 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
     func handleCommand(_ text: String) {
         let t = text.lowercased()
+        if isOwnSpeech(t) {
+            if continuousMode && !userStoppedMic { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.listen() } }
+            return
+        }
         if t.contains("mikrofonu kapat") || t.contains("mikrofon kapat") || t.contains("dinlemeyi") { speak("Mikrofon kapatıldı Sinan."); userStoppedMic = true; continuousMode = false; return }
         if t.contains("rota") || t.contains("yol tarifi") || t.contains("navigasyon") || t.contains("nasıl giderim") || t.contains("giderim") {
             var dest = t
@@ -452,7 +494,7 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             if dest.isEmpty { dest = "Maltepe" }
             onTool?("showTab", ["index": 1])
             onTool?("openRoute", ["query": dest])
-            speak("\(dest) için rota açılıyor Sinan, hadi gidelim mi?")
+            speak("\(dest) için rota açılıyor Sinan.")
             return
         }
         if t.contains("benzin") || t.contains("benzinci") || t.contains("yakıt al") {
@@ -474,7 +516,7 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         }
         if t.contains("müziği durdur") || t.contains("müziği kapat") { onTool?("stopMusic", [:]); speak("Müzik durduruldu."); return }
         if t.contains("sürüş") && t.contains("kaydet") { onTool?("saveDrive", [:]); speak("Sürüş kaydedildi."); return }
-        if t.contains("e-mail") || t.contains("email") || t.contains("mail") || t.contains("e posta") { onTool?("sendMailDirect", [:]); speak("Sürüşün mailine gönderiliyor Sinan..."); return }
+        if t.contains("e-mail") || t.contains("email") || t.contains("mail") || t.contains("e posta") { onTool?("sendMailDirect", [:]); speak("Sürüşün mailine gönderiliyor Sinan."); return }
         askGemini(text)
     }
     func askGemini(_ text: String) {
@@ -487,12 +529,13 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let fullPrompt = text + " " + vehicleText + (isAnalysis ? " [GECMIS SURUSLER:\n\(historyText)]" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
-        speak("Bakıyorum Sinan...")
+        // DONGU KIRICI: Artik "Bakiyorum" demiyoruz, sessizce soruyoruz
         askGeminiWithModel("gemini-2.0-flash", fullPrompt: fullPrompt) { ok in
             if !ok {
                 self.askGeminiWithModel("gemini-1.5-flash", fullPrompt: fullPrompt) { ok2 in
                     if !ok2 {
-                        DispatchQueue.main.async { self.speak("Gemini şu an biraz yoğun Sinan, hani bir daha deneyelim mi? Başka bir şey ister misin?") }
+                        // Hata mesajinda SORU YOK - yoksa mikrofon o soruyu duyup donguye giriyor
+                        DispatchQueue.main.async { self.speak("Gemini cevap vermedi Sinan.") }
                     }
                 }
             }
