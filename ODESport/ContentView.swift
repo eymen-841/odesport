@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Sürüm - JFIND JF327
-// DONGU KIRICI: konusurken mikrofon sagir + Bakiyorum yok + hata mesajinda soru yok
+// Android server.cjs 57. satir ile BIREBIR AYNI: gemini-3.5-flash-lite + ayni prompt
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -307,7 +307,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 }
 
-// ---------- ASİSTAN - DONGU KIRICI ----------
+// ---------- ASİSTAN - Android server.cjs ile birebir ayni ----------
 class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false
     @Published var lastHeard = ""
@@ -330,7 +330,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private var isSpeaking = false
     private var lastHandled = ""
     private var lastHandledTime = Date.distantPast
-    // Asistanin kendi cumleleri - bunlar duyulursa yok say, Gemini'ye sorma
     private let ownPhrases = ["bakıyorum", "bakıyor", "mikrofon kapatıldı", "başka bir şey ister misin", "baska bir sey ister misin", "bir daha deneyelim", "deneyelim", "gemini şu an", "gemini su an", "gemini cevap vermedi", "hadi gidelim mi", "rota açılıyor", "genel sekmesine", "harita açılıyor", "motor sekmesine", "asistan sekmesine", "ayarlar sekmesine", "kamera açıldı", "kamera kapatıldı", "müzik durduruldu", "sürüş kaydedildi", "sürüşün mailine"]
     override init() { super.init(); synth.delegate = self }
     private func isOwnSpeech(_ text: String) -> Bool {
@@ -442,7 +441,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                     }
                     return
                 }
-                // DONGU KIRICI: kendi sesimse veya ayni cumle 5 sn icinde tekrar geldiyse yok say
                 if self.isOwnSpeech(trimmed) {
                     if self.continuousMode && !self.userStoppedMic {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.listen() }
@@ -480,6 +478,12 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             if error != nil { finish(with: lastText) }
         }
     }
+    private func cleanRouteDestination(_ t: String) -> String {
+        var dest = " " + t + " "
+        let phrases = [" rota oluştur ", " rota olustur ", " rota koyar mısın ", " rota koyar misin ", " rota koy ", " rota aç ", " rota ac ", " yol tarifi ", " navigasyon ", " nasıl giderim ", " nasil giderim ", " giderim ", " bana ", " lütfen ", " lutfen ", " oluştur ", " olustur ", " koyar mısın ", " koyar misin ", " koy ", " aç ", " ac ", " gitmek istiyorum ", " gitmek ", " istiyorum "]
+        for p in phrases { dest = dest.replacingOccurrences(of: p, with: " ") }
+        return dest.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     func handleCommand(_ text: String) {
         let t = text.lowercased()
         if isOwnSpeech(t) {
@@ -488,9 +492,7 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         }
         if t.contains("mikrofonu kapat") || t.contains("mikrofon kapat") || t.contains("dinlemeyi") { speak("Mikrofon kapatıldı Sinan."); userStoppedMic = true; continuousMode = false; return }
         if t.contains("rota") || t.contains("yol tarifi") || t.contains("navigasyon") || t.contains("nasıl giderim") || t.contains("giderim") {
-            var dest = t
-            for w in ["rota", "koyar mısın", "koyar misin", "koy", "aç", "ac", "yol tarifi", "navigasyon", "nasıl giderim", "nasıl", "giderim", "bana", "lütfen", "lutfen", "e", "a", "ye", "ya"] { dest = dest.replacingOccurrences(of: w, with: "") }
-            dest = dest.trimmingCharacters(in: .whitespacesAndNewlines)
+            var dest = cleanRouteDestination(t)
             if dest.isEmpty { dest = "Maltepe" }
             onTool?("showTab", ["index": 1])
             onTool?("openRoute", ["query": dest])
@@ -522,19 +524,22 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     func askGemini(_ text: String) {
         let v = getVehicle?()
         let connected = v?.connected ?? false
-        let vehicleText = connected ? "[Arac verisi: devir \(v?.rpm ?? 0), hiz \(v?.speed ?? 0), hararet \(v?.coolant ?? 0), voltaj \(v?.voltage ?? 0), fren \(v?.fren ?? ""), yakit %\(Int(v?.fuelLevel ?? 0)), vites \(v?.gear ?? ""), klima \(v?.klima ?? "")]" : "[Arac verisi yok, baglanti yok. Aracin su anki degerini sorarsa goremedigini soyle, deger uydurma.]"
+        let vehicleText: String
+        if connected {
+            vehicleText = "[Arac verisi: devir \(v?.rpm ?? 0), hiz \(v?.speed ?? 0), hararet \(v?.coolant ?? 0), voltaj \(v?.voltage ?? 0), ariza lambasi yanmiyor, kodlar []]"
+        } else {
+            vehicleText = "[Arac verisi yok, baglanti yok. Aracin su anki degerini sorarsa goremedigini soyle, deger uydurma.]"
+        }
         let historyText = getHistory?() ?? ""
         let t = text.lowercased()
         let isAnalysis = t.contains("analiz") || t.contains("sürüş") || t.contains("gecmis") || t.contains("geçmiş")
         let fullPrompt = text + " " + vehicleText + (isAnalysis ? " [GECMIS SURUSLER:\n\(historyText)]" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
-        // DONGU KIRICI: Artik "Bakiyorum" demiyoruz, sessizce soruyoruz
-        askGeminiWithModel("gemini-2.0-flash", fullPrompt: fullPrompt) { ok in
+        askGeminiWithModel("gemini-3.5-flash-lite", fullPrompt: fullPrompt) { ok in
             if !ok {
-                self.askGeminiWithModel("gemini-1.5-flash", fullPrompt: fullPrompt) { ok2 in
+                self.askGeminiWithModel("gemini-2.0-flash", fullPrompt: fullPrompt) { ok2 in
                     if !ok2 {
-                        // Hata mesajinda SORU YOK - yoksa mikrofon o soruyu duyup donguye giriyor
                         DispatchQueue.main.async { self.speak("Gemini cevap vermedi Sinan.") }
                     }
                 }
@@ -546,9 +551,9 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(cleanKey)") else { completion(false); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
-            "system_instruction": ["parts": [["text": "Sen Sinan'in yol arkadasi, samimi bir dostusun, abi gibi konus. Kullaniciya Sinan diye hitap et ama her cumleye Sinan diye baslama. Turkce, sicak, dogal, sohbet eder gibi konus. Cok kisa cevap ver, en fazla 3-4 kisa cumle. Madde madde anlatma, uzun anlatma. Hani, bak, yani gibi sohbet kelimeleri kullan. Arada moral ver: Harika bir gun olsun, gayet iyi gidiyorsun, merak etme gibi. Cevabin sonunda mutlaka sohbeti devam ettiren bir soru sor: Begendin mi? Baska bir sey ister misin? Devam edelim mi? gibi. Spor tesisi, uyelik, tesis veya Odesport gibi konulardan bahsetme, kendini oyle tanitma. Kullanicinin sorusuna odaklan. KRITIK KURAL: Sayisal degerleri SADECE arac verisinden ve gecmis suruslerden al. Veride olmayan bir degeri ASLA tahmin etme veya turetme; yoksa acikca bu veri yok de. Analiz sorusunda trend yorumla: hararet stabil mi, voltaj dusuyor mu, yuksek devir kullanimi var mi?"]]],
+            "system_instruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Spor tesisi, üyelik, tesis veya Odesport gibi konulardan bahsetme, kendini öyle tanıtma. Kullanıcının sorusuna odaklan, gerektiğinde detaylı açıkla."]]],
             "contents": [["parts": [["text": fullPrompt]]]],
-            "generationConfig": ["maxOutputTokens": 350]
+            "generationConfig": ["maxOutputTokens": 300]
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         URLSession.shared.dataTask(with: req) { data, response, error in
