@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Surum - JFIND JF327
-// ADIM 5.1 FIX - Asistan koprusu + NO DATA fix + hizli polling
+// ADIM 5.1 FIX2 - Asistan koprusu + NO DATA fix + hizli polling
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -99,7 +99,7 @@ class EmailSender {
     }
 }
 
-// ---------- BLE - ADIM 5.1 FIX ----------
+// ---------- BLE - ADIM 5.1 FIX2 ----------
 class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published var vehicle = VehicleData()
     @Published var status = "Bağlı değil"
@@ -249,7 +249,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways { manager.startUpdatingLocation() } }
 }
 
-// ---------- ASISTAN - ADIM 5.1 FIX KOPRU ----------
+// ---------- ASISTAN - ADIM 5.1 FIX2 KOPRU ----------
 class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false; @Published var lastHeard = ""; @Published var lastAnswer = ""
     var onTool: ((String, [String: Any]) -> Void)?; var getVehicle: (() -> VehicleData)?; var getHistory: (() -> String)?; var getEmailCSV: (() -> String)?; var getEmailSummary: (() -> String)?; var getAnalysis: ((Int) -> String)?
@@ -269,9 +269,10 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         for p in ownPhrases { if low.contains(normalize(p)) { return true } }
         return false
     }
-    // ADIM 5.1 FIX: getVehicle optional oldugu icin once ac, sonra cagir. Cümle de 3 parcaya bölündü.
+    // FIX2: guard let sadece optional icin, fn() zaten VehicleData
     private func vehicleSummaryText() -> String {
-        guard let fn = getVehicle, let v = fn() else { return "" }
+        guard let fn = getVehicle else { return "" }
+        let v = fn()
         let fresh = v.connected && Date().timeIntervalSince(v.updatedAt) < 30
         if !fresh { return "" }
         let s1 = "Sinan, su anki verilerin: Devir \(v.rpm), Hiz \(v.speed), Hararet \(v.coolant) derece, "
