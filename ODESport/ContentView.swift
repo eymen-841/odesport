@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Surum - JFIND JF327
-// ADIM 5.1 FIX2 - Asistan koprusu + NO DATA fix + hizli polling
+// ADIM 6 - Android Klima/Fren/Yakit/Vites + Voltaj 0 fix + Menzil + Gemini
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -33,6 +33,8 @@ struct VehicleData {
     var ltft: Double = 0
     var fuelLiters: Double = 0
     var rangeKm = 0
+    var fuelRawPct: Double = -1
+    var instantLh: Double = 0
     var updatedAt: Date = Date.distantPast
 }
 
@@ -99,7 +101,7 @@ class EmailSender {
     }
 }
 
-// ---------- BLE - ADIM 5.1 FIX2 ----------
+// ---------- BLE - ADIM 6 ----------
 class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published var vehicle = VehicleData()
     @Published var status = "Bağlı değil"
@@ -210,6 +212,15 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
                     let s = slow[slowIdx % slow.count]; slowIdx += 1
                     await send(s)
                 }
+                // ADIM 6: Android ozel PID'ler - her 12 turda bir
+                // ATSH C410F1 -> 2216C1 yakit, 221101 klima+fren, 2211B6 vites, sonra ATSH 7DF geri don
+                if i % 12 == 0 {
+                    await send("ATSHC410F1")
+                    await send("2216C1")
+                    await send("221101")
+                    await send("2211B6")
+                    await send("ATSH7DF")
+                }
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
         }
@@ -219,23 +230,24 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         let clean = resp.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "").uppercased()
         if clean.isEmpty || clean.contains("NODATA") || clean.contains("SEARCHING") || clean.contains("UNABLE") { return }
         DispatchQueue.main.async { self.vehicle.updatedAt = Date() }
+        // ADIM 6 - Android 221101: 62 11 01 XX -> bit0 klima, bit1 fren
+        if let r = clean.range(of: "621101") { let t = String(clean[r.upperBound...]); if t.count >= 2 { let raw = self.hv(t, 0); DispatchQueue.main.async { self.vehicle.frenRaw = raw; self.vehicle.klima = (raw & 1) == 1 ? "ON" : "OFF"; self.vehicle.fren = (raw & 2) == 2 ? "BASILI" : "BIRAKILI" } } }
+        // ADIM 6 - Android 2216C1: 62 16 C1 A B -> yakit % = (A*256+B)/256, yumusatma %80 eski + %20 yeni
+        if let r = clean.range(of: "6216C1") { let t = String(clean[r.upperBound...]); if t.count >= 4 { let rawPct = Double(self.hv(t, 0) * 256 + self.hv(t, 2)) / 256.0; DispatchQueue.main.async { if self.vehicle.fuelRawPct < 0 { self.vehicle.fuelRawPct = rawPct } else { self.vehicle.fuelRawPct = self.vehicle.fuelRawPct * 0.8 + rawPct * 0.2 }; self.vehicle.fuelLevel = self.vehicle.fuelRawPct; self.vehicle.fuelLiters = self.vehicle.fuelLevel / 100 * 55; self.vehicle.rangeKm = Int(self.vehicle.fuelLiters / 9 * 100) } } }
+        // ADIM 6 - Android 2211B6: vites gercek
+        if let r = clean.range(of: "6211B6") { let t = String(clean[r.upperBound...]); if t.count >= 2 { let g = self.hv(t, 0); let gs = g == 128 ? "P/N" : g == 1 ? "R" : g == 16 ? "D" : g == 4 ? "2" : g == 2 ? "1" : "?"; DispatchQueue.main.async { self.vehicle.gear = gs } } }
         if let r = clean.range(of: "410C") { let t = String(clean[r.upperBound...]); if t.count >= 4 { DispatchQueue.main.async { self.vehicle.rpm = (self.hv(t,0)*256+self.hv(t,2))/4 } } }
         if let r = clean.range(of: "410D") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.speed = self.hv(t,0) } } }
         if let r = clean.range(of: "4105") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.coolant = self.hv(t,0)-40 } } }
         if let r = clean.range(of: "4111") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.throttle = Double(self.hv(t,0))*100/255 } } }
         if let r = clean.range(of: "4104") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.load = Double(self.hv(t,0))*100/255 } } }
         if let r = clean.range(of: "410F") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.intakeTemp = self.hv(t,0)-40 } } }
-        if let r = clean.range(of: "4110") { let t = String(clean[r.upperBound...]); if t.count >= 4 { DispatchQueue.main.async { self.vehicle.maf = Double(self.hv(t,0)*256+self.hv(t,2))/100 } } }
+        if let r = clean.range(of: "4110") { let t = String(clean[r.upperBound...]); if t.count >= 4 { DispatchQueue.main.async { self.vehicle.maf = Double(self.hv(t,0)*256+self.hv(t,2))/100; self.vehicle.instantLh = self.vehicle.maf * 0.329 } } }
         if let r = clean.range(of: "410E") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.advance = Double(self.hv(t,0))/2 - 64 } } }
         if let r = clean.range(of: "4106") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.stft = (Double(self.hv(t,0))-128)*100/128 } } }
         if let r = clean.range(of: "4107") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.ltft = (Double(self.hv(t,0))-128)*100/128 } } }
         if let r = clean.range(of: "4146") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.disSicaklik = self.hv(t,0)-40 } } }
         if clean.contains("V") && clean.count < 12 { let v = clean.replacingOccurrences(of: "V", with: "").replacingOccurrences(of: "ATRV", with: ""); if let d = Double(v) { DispatchQueue.main.async { self.vehicle.voltage = d } } }
-        if self.vehicle.speed > 3 && self.vehicle.rpm > 0 {
-            let o = Double(self.vehicle.rpm) / Double(self.vehicle.speed); let tahmin = o > 70 ? "1" : o > 42 ? "2" : o > 27 ? "3" : o > 20 ? "4" : o > 15 ? "5" : "6"
-            if self.vehicle.gear == "P/N" || self.vehicle.gear == "?" { DispatchQueue.main.async { self.vehicle.gear = tahmin } } else if self.vehicle.gear == "D" { DispatchQueue.main.async { self.vehicle.gear = "D - \(tahmin)" } }
-        }
-        if self.vehicle.maf > 0 && self.vehicle.speed > 3 { DispatchQueue.main.async { self.vehicle.fuelLiters = self.vehicle.fuelLevel / 100 * 55; self.vehicle.rangeKm = Int(self.vehicle.fuelLiters / 9 * 100) } }
     }
     func testRPM() { Task { _ = await sendAndWait("010C", timeoutMs: 3000) } }
 }
@@ -243,16 +255,17 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
 // ---------- KONUM ----------
 class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 41.0082, longitude: 28.9784), span: MKCoordinateSpan(latitudeDelta: 0.05, longitudeDelta: 0.05))
+    @Published var lastCoord: CLLocationCoordinate2D? = nil
     let manager = CLLocationManager()
     override init() { super.init(); manager.delegate = self; manager.desiredAccuracy = kCLLocationAccuracyBest; manager.requestWhenInUseAuthorization(); manager.startUpdatingLocation() }
-    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) { if let loc = locations.last { DispatchQueue.main.async { self.region.center = loc.coordinate } } }
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) { if let loc = locations.last { DispatchQueue.main.async { self.region.center = loc.coordinate; self.lastCoord = loc.coordinate } } }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways { manager.startUpdatingLocation() } }
 }
 
-// ---------- ASISTAN - ADIM 5.1 FIX2 KOPRU ----------
+// ---------- ASISTAN - ADIM 6 ----------
 class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false; @Published var lastHeard = ""; @Published var lastAnswer = ""
-    var onTool: ((String, [String: Any]) -> Void)?; var getVehicle: (() -> VehicleData)?; var getHistory: (() -> String)?; var getEmailCSV: (() -> String)?; var getEmailSummary: (() -> String)?; var getAnalysis: ((Int) -> String)?
+    var onTool: ((String, [String: Any]) -> Void)?; var getVehicle: (() -> VehicleData)?; var getHistory: (() -> String)?; var getEmailCSV: (() -> String)?; var getEmailSummary: (() -> String)?; var getAnalysis: ((Int) -> String)?; var getLocation: (() -> (Double, Double))?
     private let synth = AVSpeechSynthesizer(); private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "tr-TR"))
     private var audioEngine = AVAudioEngine(); private var request: SFSpeechAudioBufferRecognitionRequest?; private var recognitionTask: SFSpeechRecognitionTask?
     private var isFinishing = false; private var silenceTimer: Timer?; private var continuousMode = false; private var userStoppedMic = false; private var lastSpoken = ""; private var isSpeaking = false; private var lastHandled = ""; private var lastHandledTime = Date.distantPast
@@ -269,15 +282,18 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         for p in ownPhrases { if low.contains(normalize(p)) { return true } }
         return false
     }
-    // FIX2: guard let sadece optional icin, fn() zaten VehicleData
+    private func voltageText(_ v: VehicleData) -> String {
+        if v.voltage <= 0 { return "Voltaj henuz okunmadi" }
+        return "Voltaj \(v.voltage)"
+    }
     private func vehicleSummaryText() -> String {
         guard let fn = getVehicle else { return "" }
         let v = fn()
         let fresh = v.connected && Date().timeIntervalSince(v.updatedAt) < 30
         if !fresh { return "" }
         let s1 = "Sinan, su anki verilerin: Devir \(v.rpm), Hiz \(v.speed), Hararet \(v.coolant) derece, "
-        let s2 = "Voltaj \(v.voltage), Gaz \(Int(v.throttle)) yuzde, Motor yuku \(Int(v.load)) yuzde, "
-        let s3 = "Vites \(v.gear), Fren \(v.fren)."
+        let s2 = "\(voltageText(v)), Gaz \(Int(v.throttle)) yuzde, Yakit %\(Int(v.fuelLevel)), Menzil \(v.rangeKm) km, "
+        let s3 = "Vites \(v.gear), Klima \(v.klima), Fren \(v.fren)."
         return s1 + s2 + s3
     }
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { isSpeaking = false; if continuousMode && !userStoppedMic { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.listen() } } }
@@ -336,14 +352,24 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         if isOwnSpeech(t) { if continuousMode && !userStoppedMic { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.listen() } }; return }
         if t.contains("mikrofonu kapat") || t.contains("mikrofon kapat") || t.contains("dinlemeyi") { speak("Mikrofon kapatıldı Sinan."); userStoppedMic = true; continuousMode = false; return }
         if (t.contains("harita") || t.contains("motor") || t.contains("genel") || t.contains("ayar") || t.contains("asistan")) && t.contains("kapat") { onTool?("showTab", ["index": 0]); speak("Genel sekmeye dönüyorum."); return }
+        // ADIM 6: Yakit yeter mi? -> Gemini'ye git, yerelden degil. Rota + yakit + menzil Gemini'de hesaplanacak.
+        if (t.contains("yeter") || t.contains("yeter mi") || t.contains("gidecegim") || t.contains("gideceğim")) && (t.contains("yakit") || t.contains("yakıt")) { askGemini(text); return }
         if t.contains("rota") || t.contains("yol tarifi") || t.contains("navigasyon") || t.contains("nasıl giderim") || t.contains("giderim") { let dest = cleanRouteDestination(text); onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": dest]); speak("rota aciliyor Sinan."); return }
         if t.contains("benzin") || t.contains("benzinci") || t.contains("yakıt al") { onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": "en yakın benzinci"]); speak("En yakın benzinci rota açılıyor."); return }
+        if t.contains("klima") && (t.contains("acik") || t.contains("açık") || t.contains("kapali") || t.contains("kapalı") || t.contains("mi") || t.contains("mı")) {
+            if let fn = getVehicle { let v = fn(); if v.connected && Date().timeIntervalSince(v.updatedAt) < 30 { speak("Sinan, klima \(v.klima)."); return } }
+            speak("Sinan, şu an araç verisini göremiyorum."); return
+        }
+        if t.contains("fren") && (t.contains("basili") || t.contains("basılı") || t.contains("mi") || t.contains("mı") || t.contains("birakili") || t.contains("bırakılı")) {
+            if let fn = getVehicle { let v = fn(); if v.connected && Date().timeIntervalSince(v.updatedAt) < 30 { speak("Sinan, fren \(v.fren)."); return } }
+            speak("Sinan, şu an araç verisini göremiyorum."); return
+        }
         if (t.contains("veriler") || t.contains("verimi") || t.contains("verileri")) && (t.contains("oku") || t.contains("söyle") || t.contains("soyle") || t.contains("nedir") || t.contains("ne") || t.contains("anlat") || t.contains("bak")) {
             let s = vehicleSummaryText()
             if s.isEmpty { speak("Sinan, şu an araç verisini göremiyorum. ELM327 bağlantısı yok ya da veri gelmiyor.") } else { speak(s) }
             return
         }
-        if (t.contains("devir") || t.contains("hararet") || t.contains("hız") || t.contains("hiz") || t.contains("voltaj") || t.contains("akü") || t.contains("aku")) && (t.contains("kaç") || t.contains("kac") || t.contains("nedir") || t.contains("ne")) {
+        if (t.contains("devir") || t.contains("hararet") || t.contains("hız") || t.contains("hiz") || t.contains("voltaj") || t.contains("akü") || t.contains("aku") || t.contains("yakit") || t.contains("yakıt") || t.contains("menzil")) && (t.contains("kaç") || t.contains("kac") || t.contains("nedir") || t.contains("ne")) {
             let s = vehicleSummaryText()
             if s.isEmpty { speak("Sinan, şu an araç verisini göremiyorum.") } else { speak(s) }
             return
@@ -373,17 +399,21 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
     func askGemini(_ text: String) {
         let v = getVehicle?(); let fresh = (v?.connected ?? false) && Date().timeIntervalSince(v?.updatedAt ?? Date.distantPast) < 30
-        let tLow = text.lowercased(); let asksCar = tLow.contains("analiz") || tLow.contains("veriler") || tLow.contains("şu an") || tLow.contains("su an") || tLow.contains("motorum") || tLow.contains("aracım") || tLow.contains("aracim") || tLow.contains("hararetim") || tLow.contains("devirim") || tLow.contains("çalış") || tLow.contains("görebiliyor") || tLow.contains("gorebiliyor")
+        let tLow = text.lowercased(); let asksCar = tLow.contains("analiz") || tLow.contains("veriler") || tLow.contains("şu an") || tLow.contains("su an") || tLow.contains("motorum") || tLow.contains("aracım") || tLow.contains("aracim") || tLow.contains("hararetim") || tLow.contains("devirim") || tLow.contains("çalış") || tLow.contains("görebiliyor") || tLow.contains("gorebiliyor") || tLow.contains("yeter") || tLow.contains("yakit") || tLow.contains("yakıt") || tLow.contains("menzil")
         if !fresh && asksCar { speak("Sinan, şu an araç verisini göremiyorum. ELM327 bağlantısı yok ya da veri gelmiyor, o yüzden analiz yapamam. Arabada bağlantı kurulunca tekrar sor."); return }
         let vehicleText: String
         if fresh {
             let vv = v!
-            let p1 = "Arac verisi: devir \(vv.rpm), hiz \(vv.speed), hararet \(vv.coolant), "
-            let p2 = "voltaj \(vv.voltage), gaz \(Int(vv.throttle)), yuk \(Int(vv.load)), vites \(vv.gear), fren \(vv.fren)."
-            vehicleText = p1 + p2
+            let voltStr = vv.voltage <= 0 ? "voltaj henuz okunmadi" : "voltaj \(vv.voltage)"
+            let p1 = "Arac verisi: devir \(vv.rpm), hiz \(vv.speed), hararet \(vv.coolant), \(voltStr), "
+            let p2 = "gaz \(Int(vv.throttle)), yuk \(Int(vv.load)), vites \(vv.gear), klima \(vv.klima), fren \(vv.fren), "
+            let p3 = "yakit %\(Int(vv.fuelLevel)), yakit litre \(vv.fuelLiters), menzil \(vv.rangeKm) km, depo 55 litre, ortalama tuketim 9 litre / 100 km."
+            vehicleText = p1 + p2 + p3
         } else { vehicleText = "Arac verisi yok" }
+        var locText = "Konum bilinmiyor"
+        if let gl = getLocation { let c = gl(); locText = "Su anki konum enlem \(c.0), boylam \(c.1)" }
         let isAnalysis = tLow.contains("analiz") || tLow.contains("sürüş") || tLow.contains("gecmis") || tLow.contains("geçmiş")
-        let fullPrompt = text + " " + vehicleText + (isAnalysis ? " GECMIS SURUSLER" : "")
+        let fullPrompt = text + " " + vehicleText + " " + locText + " Hedef mesafeyi konumdan tahmin et, yakit litresi ve menzilden yeter mi hesapla, net cevap ver. " + (isAnalysis ? " GECMIS SURUSLER" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines); if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
         let models = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite"]; tryNextModel(models, index: 0, fullPrompt: fullPrompt)
     }
@@ -391,7 +421,7 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private func askGeminiWithModel(_ model: String, fullPrompt: String, completion: @escaping (String) -> Void) {
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines); guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(cleanKey)") else { completion("HATA URL"); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["systemInstruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Verilen arac verisini kullan, uydurma."]]], "contents": [["parts": [["text": fullPrompt]]]], "generationConfig": ["maxOutputTokens": 300]]
+        let body: [String: Any] = ["systemInstruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Verilen arac verisini kullan, uydurma. Voltaj henuz okunmadi ise 0 deme. Yakıt menzil hesabında depo 55 litre, tüketim 9 litre / 100 km kullan."]]], "contents": [["parts": [["text": fullPrompt]]]], "generationConfig": ["maxOutputTokens": 300]]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         URLSession.shared.dataTask(with: req) { data, response, error in
             if error != nil { completion("HATA"); return }
@@ -420,7 +450,7 @@ struct ContentView: View {
             TabView(selection: $selectedTab) {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                        Card(title: "MOTOR DEVRİ", value: "\(ble.vehicle.rpm)", unit: "rpm"); Card(title: "HIZ", value: "\(ble.vehicle.speed)", unit: "km/h"); Card(title: "MOTOR SICAKLIĞI", value: "\(ble.vehicle.coolant)", unit: "°C"); Card(title: "YAKIT SEVİYESİ", value: String(format: "%.1f", ble.vehicle.fuelLevel), unit: "%"); Card(title: "BATARYA", value: String(format: "%.1f", ble.vehicle.voltage), unit: "V"); Card(title: "GAZ PEDALI", value: String(format: "%.1f", ble.vehicle.throttle), unit: "%"); Card(title: "MOTOR YÜKÜ", value: String(format: "%.1f", ble.vehicle.load), unit: "%"); Card(title: "EMME SICAKLIĞI", value: "\(ble.vehicle.intakeTemp)", unit: "°C"); Card(title: "MAF", value: String(format: "%.1f", ble.vehicle.maf), unit: "g/s"); Card(title: "ATEŞLEME AVANSI", value: String(format: "%.1f", ble.vehicle.advance), unit: "°"); Card(title: "FREN", value: ble.vehicle.fren, unit: "", isAlert: ble.vehicle.fren == "BASILI"); Card(title: "VİTES", value: ble.vehicle.gear, unit: ""); Card(title: "KLİMA", value: ble.vehicle.klima, unit: ""); Card(title: "DIŞ HAVA", value: "\(ble.vehicle.disSicaklik)", unit: "°C"); Card(title: "KISA TRIM", value: String(format: "%.1f", ble.vehicle.stft), unit: "%"); Card(title: "UZUN TRIM", value: String(format: "%.1f", ble.vehicle.ltft), unit: "%"); Card(title: "MENZİL", value: "\(ble.vehicle.rangeKm)", unit: "km")
+                        Card(title: "MOTOR DEVRİ", value: "\(ble.vehicle.rpm)", unit: "rpm"); Card(title: "HIZ", value: "\(ble.vehicle.speed)", unit: "km/h"); Card(title: "MOTOR SICAKLIĞI", value: "\(ble.vehicle.coolant)", unit: "°C"); Card(title: "YAKIT SEVİYESİ", value: String(format: "%.1f", ble.vehicle.fuelLevel), unit: "%"); Card(title: "BATARYA", value: ble.vehicle.voltage <= 0 ? "okunmadı" : String(format: "%.1f", ble.vehicle.voltage), unit: "V"); Card(title: "GAZ PEDALI", value: String(format: "%.1f", ble.vehicle.throttle), unit: "%"); Card(title: "MOTOR YÜKÜ", value: String(format: "%.1f", ble.vehicle.load), unit: "%"); Card(title: "EMME SICAKLIĞI", value: "\(ble.vehicle.intakeTemp)", unit: "°C"); Card(title: "MAF", value: String(format: "%.1f", ble.vehicle.maf), unit: "g/s"); Card(title: "ATEŞLEME AVANSI", value: String(format: "%.1f", ble.vehicle.advance), unit: "°"); Card(title: "FREN", value: ble.vehicle.fren, unit: "", isAlert: ble.vehicle.fren == "BASILI"); Card(title: "VİTES", value: ble.vehicle.gear, unit: ""); Card(title: "KLİMA", value: ble.vehicle.klima, unit: ""); Card(title: "DIŞ HAVA", value: "\(ble.vehicle.disSicaklik)", unit: "°C"); Card(title: "KISA TRIM", value: String(format: "%.1f", ble.vehicle.stft), unit: "%"); Card(title: "UZUN TRIM", value: String(format: "%.1f", ble.vehicle.ltft), unit: "%"); Card(title: "MENZİL", value: "\(ble.vehicle.rangeKm)", unit: "km"); Card(title: "YAKIT LİTRE", value: String(format: "%.1f", ble.vehicle.fuelLiters), unit: "L")
                     }.padding()
                     Button("ELM327'yi Ara - JFIND JF327") { ble.startScan(); showDevices = true }.buttonStyle(.borderedProminent)
                     Button("DEVİR TESTİ - 010C Sor") { ble.testRPM() }.buttonStyle(.bordered)
@@ -430,7 +460,7 @@ struct ContentView: View {
                     Button("Son 10 Gün Analizi") { assistant.speak(logger.localAnalysis(days: 10)) }.buttonStyle(.bordered)
                 }.tabItem { Label("Genel", systemImage: "gauge.with.dots.needle") }.tag(0)
                 MapViewWrapper(location: location).tabItem { Label("Harita", systemImage: "map") }.tag(1)
-                VStack { Text("Fren Analizi").font(.title2).bold(); Text("Fren: \(ble.vehicle.fren) (raw: \(ble.vehicle.frenRaw))"); Button("Fren Analizi Yap") { showFrenAnaliz = true } }.tabItem { Label("Motor", systemImage: "engine.combustion") }.tag(2)
+                VStack { Text("Fren Analizi").font(.title2).bold(); Text("Fren: \(ble.vehicle.fren) (raw: \(ble.vehicle.frenRaw))"); Text("Klima: \(ble.vehicle.klima)"); Button("Fren Analizi Yap") { showFrenAnaliz = true } }.tabItem { Label("Motor", systemImage: "engine.combustion") }.tag(2)
                 AssistantPanel(assistant: assistant).tabItem { Label("Asistan", systemImage: "mic") }.tag(3)
                 ScrollView { VStack(spacing: 16) { Text("E-MAIL AYARI").font(.caption).bold(); TextField("Gmail adresin", text: $userGmail).textFieldStyle(.roundedBorder).autocapitalization(.none); SecureField("Gmail Uygulama Şifresi (16 harf)", text: $gmailAppPass).textFieldStyle(.roundedBorder); Text("Google > Güvenlik > Uygulama Şifreleri'nden al, normal şifreni yazma.").font(.caption2).foregroundColor(.gray); Button("Sürüşü Kaydet + E-mail Gönder") { logger.saveDrive(ble.vehicle); mailStatus = "Gönderiliyor..."; let fullSummary = logger.summaryEmail() + "\n\nANALIZ:\n" + logger.localAnalysis(days: 10); EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText(), summary: fullSummary) { ok, msg in mailStatus = msg; assistant.speak(msg) } }.buttonStyle(.borderedProminent); Text(mailStatus).font(.caption); Text("Kayıtlı Sürüş: \(logger.drives.count)").font(.caption); Button("Kamerayı Aç") { showCamera = true }; Button("Kamerayı Kapat") { showCamera = false }; Text("Cihaz: JFIND JF327").font(.caption); Text(ble.status).font(.caption) }.padding() }.tabItem { Label("Ayarlar", systemImage: "gear") }.tag(4)
             }
@@ -449,7 +479,7 @@ struct ContentView: View {
                 if tool == "sendMailDirect" { logger.saveDrive(ble.vehicle); let withAnalysis = (params["withAnalysis"] as? Bool) ?? false; let fullSummary = logger.summaryEmail() + (withAnalysis ? "\n\nANALIZ:\n" + logger.localAnalysis(days: 10) : ""); EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText(), summary: fullSummary) { ok, msg in mailStatus = msg; assistant.speak(msg) } }
                 if tool == "frenAnalizi" { showFrenAnaliz = true }
             }
-            assistant.getVehicle = { ble.vehicle }; assistant.getHistory = { logger.summaryForAI() }; assistant.getEmailCSV = { logger.csvText() }; assistant.getEmailSummary = { logger.summaryEmail() }; assistant.getAnalysis = { days in logger.localAnalysis(days: days) }
+            assistant.getVehicle = { ble.vehicle }; assistant.getHistory = { logger.summaryForAI() }; assistant.getEmailCSV = { logger.csvText() }; assistant.getEmailSummary = { logger.summaryEmail() }; assistant.getAnalysis = { days in logger.localAnalysis(days: days) }; assistant.getLocation = { (location.lastCoord?.latitude ?? location.region.center.latitude, location.lastCoord?.longitude ?? location.region.center.longitude) }
             Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in if ble.vehicle.connected && ble.vehicle.rpm > 0 { logger.saveDrive(ble.vehicle) } }
         }
     }
