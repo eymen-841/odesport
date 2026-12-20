@@ -409,7 +409,7 @@ class NavManager: ObservableObject {
 }
 extension MKPolyline { var coordinates: [CLLocationCoordinate2D] { var c = [CLLocationCoordinate2D](repeating: kCLLocationCoordinate2DInvalid, count: pointCount); getCoordinates(&c, range: NSRange(location: 0, length: pointCount)); return c } }
 
-struct NavMapView: UIViewRepresentable {
+struct NavMapView: UIViewControllerRepresentable {
     @ObservedObject var location: LocationManager; @ObservedObject var nav: NavManager
     func makeUIViewController(context: Context) -> UIViewController { let vc = UIViewController(); let map = MKMapView(frame: .zero); map.showsUserLocation = true; map.delegate = context.coordinator; vc.view.addSubview(map); map.translatesAutoresizingMaskIntoConstraints = false; NSLayoutConstraint.activate([map.topAnchor.constraint(equalTo: vc.view.topAnchor), map.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor), map.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor), map.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor)]); context.coordinator.map = map; return vc }
     func updateUIViewController(_ ui: UIViewController, context: Context) {
