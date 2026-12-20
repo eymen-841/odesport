@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Sürüm - JFIND JF327
-// ADIM 3: Android gibi - yerel analiz + mail+analiz + icerde muzik
+// ADIM 3 FIX: MusicWebView UIViewControllerRepresentable oldu - build hatasi duzeltildi
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -74,7 +74,6 @@ class DriveLogger: ObservableObject {
         }
         return s
     }
-    // ADIM 3: server.cjs'deki analiz - Gemini'ye sorma, kendin hesapla
     func localAnalysis(days: Int) -> String {
         if drives.isEmpty { return "Son \(days) gunde kayitli sefer yok." }
         let f = DateFormatter(); f.dateFormat = "dd.MM.yyyy HH:mm"
@@ -555,7 +554,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         if t.contains("benzin") || t.contains("benzinci") || t.contains("yakıt al") {
             onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": "en yakın benzinci"]); speak("En yakın benzinci rota açılıyor."); return
         }
-        // ADIM 3: Analiz - Gemini'ye sorma, yerelden hesapla (Android'deki gibi)
         if (t.contains("analiz") || t.contains("gecmis") || t.contains("geçmiş") || t.contains("egilim") || t.contains("eğilim")) {
             var gun = 10
             if let m = t.range(of: "\\d+\\s*gün", options: .regularExpression) {
@@ -566,7 +564,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             speak(analysis)
             return
         }
-        // ADIM 3: Mail + analiz - Android'deki "Surus ozetlerine bak, mail gonder"
         if (t.contains("mail") || t.contains("e-mail") || t.contains("e posta")) && (t.contains("ozet") || t.contains("özet") || t.contains("analiz") || t.contains("sefer")) {
             onTool?("sendMailDirect", ["withAnalysis": true]); speak("Sürüş özetine bakıyorum, analizli özeti mailine gönderiyorum Sinan."); return
         }
@@ -579,7 +576,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         if t.contains("kamera") && t.contains("aç") { onTool?("openCamera", [:]); speak("Kamera açıldı."); return }
         if t.contains("kamera") && t.contains("kapat") { onTool?("closeCamera", [:]); speak("Kamera kapatıldı."); return }
         if t.contains("kamera") { onTool?("openCamera", [:]); speak("Kamera açıldı."); return }
-        // ADIM 3: Muzik icerde - YouTube'a disari atma
         if t.contains("müziği durdur") || t.contains("müziği kapat") || t.contains("muzigi kapat") || t.contains("muzigi durdur") { onTool?("stopMusic", [:]); speak("Müzik durduruldu."); return }
         if t.contains("müzik") || t.contains("şarkı") || t.contains("çal") || t.contains("cal") {
             var q = t.replacingOccurrences(of: "çal", with: "").replacingOccurrences(of: "cal", with: "").replacingOccurrences(of: "müzik", with: "").replacingOccurrences(of: "şarkı", with: "").replacingOccurrences(of: "aç", with: "").trimmingCharacters(in: .whitespaces)
@@ -659,8 +655,8 @@ struct CameraView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
 }
 
-// ---------- ICERDE MUZIK (WebView) ----------
-struct MusicWebView: UIViewRepresentable {
+// ---------- ICERDE MUZIK (WebView) - FIX ----------
+struct MusicWebView: UIViewControllerRepresentable {
     var url: URL
     func makeUIViewController(context: Context) -> UIViewController {
         let vc = UIViewController()
