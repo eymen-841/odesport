@@ -1,5 +1,5 @@
 // ODESport - iPhone Tam Sürüm - JFIND JF327
-// ADIM 2: server.cjs aynisi - taze veri 30sn + rota cumle koruma + 4 model yedek
+// ADIM 3: Android gibi - yerel analiz + mail+analiz + icerde muzik
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -7,6 +7,7 @@ import Speech
 import AVFoundation
 import CoreLocation
 import Foundation
+import WebKit
 
 // --- AYARLAR ---
 let FREN_TERS: Bool = false
@@ -36,7 +37,7 @@ struct VehicleData {
     var updatedAt: Date = Date.distantPast
 }
 
-// ---------- SURUS KAYDI ----------
+// ---------- SURUS KAYDI + YEREL ANALIZ (server.cjs aynisi) ----------
 struct DriveRecord: Codable {
     var date: String
     var rpm: Int
@@ -71,12 +72,33 @@ class DriveLogger: ObservableObject {
         for d in last100 {
             s += "\(d.date) | hararet:\(d.coolant) voltaj:\(String(format: "%.1f", d.voltage)) yakit:%\(Int(d.fuelLevel)) devir:\(d.rpm) hiz:\(d.speed) vites:\(d.gear) yuk:%\(Int(d.load))\n"
         }
-        let avgCool = last100.map { $0.coolant }.reduce(0, +) / max(1, last100.count)
-        let avgVolt = last100.map { $0.voltage }.reduce(0, +) / Double(max(1, last100.count))
-        let firstVolt = last100.first?.voltage ?? 0
-        let lastVolt = last100.last?.voltage ?? 0
-        s += "ORTALAMA hararet:\(avgCool) ortalama voltaj:\(String(format: "%.2f", avgVolt)) ilk kayit voltaj:\(String(format: "%.2f", firstVolt)) son kayit voltaj:\(String(format: "%.2f", lastVolt))\n"
         return s
+    }
+    // ADIM 3: server.cjs'deki analiz - Gemini'ye sorma, kendin hesapla
+    func localAnalysis(days: Int) -> String {
+        if drives.isEmpty { return "Son \(days) gunde kayitli sefer yok." }
+        let f = DateFormatter(); f.dateFormat = "dd.MM.yyyy HH:mm"
+        let kes = Date().addingTimeInterval(Double(-days * 86400))
+        let a = drives.filter { d in
+            if let dt = f.date(from: d.date) { return dt >= kes } else { return false }
+        }.sorted { (f.date(from: $0.date) ?? Date()) < (f.date(from: $1.date) ?? Date()) }
+        if a.isEmpty { return "Son \(days) gunde kayitli sefer yok." }
+        func ort(_ k: (DriveRecord) -> Double) -> Double { a.map(k).reduce(0, +) / Double(max(1, a.count)) }
+        func egim(_ k: (DriveRecord) -> Double) -> Double {
+            let y = a.map(k); let n = Double(y.count); let mx = (n - 1) / 2; let my = y.reduce(0, +) / n
+            var p = 0.0; var q = 0.0
+            for (i, v) in y.enumerated() { p += (Double(i) - mx) * (v - my); q += (Double(i) - mx) * (Double(i) - mx) }
+            return q == 0 ? 0 : p / q
+        }
+        func yon(_ e: Double) -> String { abs(e) < 0.05 ? "sabit" : (e > 0 ? "yukseliyor" : "dusuyor") }
+        let suE = egim({ Double($0.coolant) }); let vE = egim({ $0.voltage })
+        var r = "Son \(days) gun analizi: \(a.count) sefer. "
+        r += "Su sicakligi ortalamasi \(String(format: "%.1f", ort({ Double($0.coolant) }))) derece, egilim \(yon(suE)) (ilk \(a.first?.coolant ?? 0), son \(a.last?.coolant ?? 0)). "
+        r += "Aku voltaji ortalamasi \(String(format: "%.1f", ort({ $0.voltage }))) volt, egilim \(yon(vE)) (ilk \(String(format: "%.1f", a.first?.voltage ?? 0)), son \(String(format: "%.1f", a.last?.voltage ?? 0))). "
+        r += "Maksimum hiz \(a.map { $0.speed }.max() ?? 0) km/h, maksimum devir \(a.map { $0.rpm }.max() ?? 0) rpm. "
+        if suE > 0.3 { r += "Su sicakligi belirgin yukseliyor, sogutma sistemini kontrol etmekte fayda var. " }
+        if vE < -0.05 { r += "Voltaj dusus egiliminde, aku ve sarj sistemine baktirmak iyi olur. " }
+        return r
     }
     func summaryEmail() -> String {
         if drives.isEmpty { return "Henuz kayitli surus yok." }
@@ -145,7 +167,7 @@ class EmailSender {
     }
 }
 
-// ---------- BLE - JFIND JF327 ----------
+// ---------- BLE ----------
 class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published var vehicle = VehicleData()
     @Published var status = "Bağlı değil"
@@ -236,7 +258,6 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private func parseResponse(_ resp: String) {
         let clean = resp.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "").uppercased()
         if clean.isEmpty { return }
-        // server.cjs'deki taze veri mantigi: her gelen veride saati guncelle
         DispatchQueue.main.async { self.vehicle.updatedAt = Date() }
         if let r = clean.range(of: "410C") { let t = String(clean[r.upperBound...]); if t.count >= 4 { DispatchQueue.main.async { self.vehicle.rpm = (self.hv(t,0)*256+self.hv(t,2))/4 } } }
         if let r = clean.range(of: "410D") { let t = String(clean[r.upperBound...]); if t.count >= 2 { DispatchQueue.main.async { self.vehicle.speed = self.hv(t,0) } } }
@@ -310,7 +331,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 }
 
-// ---------- ASİSTAN - server.cjs mantigi ----------
+// ---------- ASİSTAN ----------
 class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false
     @Published var lastHeard = ""
@@ -320,6 +341,7 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     var getHistory: (() -> String)?
     var getEmailCSV: (() -> String)?
     var getEmailSummary: (() -> String)?
+    var getAnalysis: ((Int) -> String)?
     private let synth = AVSpeechSynthesizer()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "tr-TR"))
     private var audioEngine = AVAudioEngine()
@@ -353,7 +375,7 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         isSpeaking = true
         stopListeningInternal()
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
+        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth, .mixWithOthers])
         try? session.setActive(true)
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
         let warmText = text.replacingOccurrences(of: ". ", with: "., ").replacingOccurrences(of: "! ", with: "!, ").replacingOccurrences(of: "? ", with: "?, ")
@@ -417,7 +439,7 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         SFSpeechRecognizer.requestAuthorization { _ in }
         AVAudioSession.sharedInstance().requestRecordPermission { _ in }
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
+        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth, .mixWithOthers])
         try? session.setActive(true, options: .notifyOthersOnDeactivation)
         audioEngine = AVAudioEngine()
         request = SFSpeechAudioBufferRecognitionRequest()
@@ -481,12 +503,9 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             if error != nil { finish(with: lastText) }
         }
     }
-    // ROTA ADIM 2: Kelime kesme YOK. Sadece sondaki komut kalibini at, cumlenin tamami kalir.
-    // "Maltepe Belediyesi'ne rota oluşturur musun?" -> "Maltepe Belediyesi'ne"
     private func cleanRouteDestination(_ original: String) -> String {
         var dest = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let low = dest.lowercased()
-        // Sondaki komut kalıplarını sırayla at - baştaki yere dokunma
         let suffixes = [
             " için rota oluşturur musun", " için rota oluştur", " rota oluşturur musun", " rota oluştur",
             " için rota açar mısın", " rota açar mısın", " için rota aç", " rota aç",
@@ -501,7 +520,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 break
             }
         }
-        // Baştaki "tamam", "bana", "lütfen" gibi kalıntıları at - ama yer adını atma
         let lowers = dest.lowercased()
         if lowers.hasPrefix("tamam ") { dest = String(dest.dropFirst(6)) }
         if lowers.hasPrefix("bana ") { dest = String(dest.dropFirst(5)) }
@@ -510,6 +528,14 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         return dest
     }
     func handleCommand(_ text: String) {
+        let sentences = text.components(separatedBy: ".").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let toHandle = sentences.count > 1 ? sentences : [text]
+        for s in toHandle {
+            handleSingleCommand(s)
+            if s != toHandle.last { Thread.sleep(forTimeInterval: 0.3) }
+        }
+    }
+    func handleSingleCommand(_ text: String) {
         let t = text.lowercased()
         if isOwnSpeech(t) {
             if continuousMode && !userStoppedMic { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.listen() } }
@@ -520,14 +546,29 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             onTool?("showTab", ["index": 0]); speak("Genel sekmeye dönüyorum."); return
         }
         if t.contains("rota") || t.contains("yol tarifi") || t.contains("navigasyon") || t.contains("nasıl giderim") || t.contains("giderim") {
-            let dest = cleanRouteDestination(text) // ORIJINAL metni veriyoruz, küçük harfe çevirmiyoruz
+            let dest = cleanRouteDestination(text)
             onTool?("showTab", ["index": 1])
             onTool?("openRoute", ["query": dest])
-            speak("\(dest) için rota açılıyor Sinan.")
+            speak("\(dest) rota açılıyor Sinan.")
             return
         }
         if t.contains("benzin") || t.contains("benzinci") || t.contains("yakıt al") {
-            onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": "en yakın benzinci"]); speak("En yakın benzinci için rota açılıyor."); return
+            onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": "en yakın benzinci"]); speak("En yakın benzinci rota açılıyor."); return
+        }
+        // ADIM 3: Analiz - Gemini'ye sorma, yerelden hesapla (Android'deki gibi)
+        if (t.contains("analiz") || t.contains("gecmis") || t.contains("geçmiş") || t.contains("egilim") || t.contains("eğilim")) {
+            var gun = 10
+            if let m = t.range(of: "\\d+\\s*gün", options: .regularExpression) {
+                let num = t[m].components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+                if let g = Int(num) { gun = g }
+            }
+            let analysis = getAnalysis?(gun) ?? "Son \(gun) gunde kayitli sefer yok."
+            speak(analysis)
+            return
+        }
+        // ADIM 3: Mail + analiz - Android'deki "Surus ozetlerine bak, mail gonder"
+        if (t.contains("mail") || t.contains("e-mail") || t.contains("e posta")) && (t.contains("ozet") || t.contains("özet") || t.contains("analiz") || t.contains("sefer")) {
+            onTool?("sendMailDirect", ["withAnalysis": true]); speak("Sürüş özetine bakıyorum, analizli özeti mailine gönderiyorum Sinan."); return
         }
         if t.contains("genel") && (t.contains("sekme") || t.contains("geç") || t.contains("aç")) { onTool?("showTab", ["index": 0]); speak("Genel sekmesine geçiyorum."); return }
         if t.contains("harita") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 1]); speak("Harita açılıyor."); return }
@@ -538,23 +579,22 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         if t.contains("kamera") && t.contains("aç") { onTool?("openCamera", [:]); speak("Kamera açıldı."); return }
         if t.contains("kamera") && t.contains("kapat") { onTool?("closeCamera", [:]); speak("Kamera kapatıldı."); return }
         if t.contains("kamera") { onTool?("openCamera", [:]); speak("Kamera açıldı."); return }
-        if t.contains("müzik") || t.contains("şarkı") || t.contains("çal") {
-            var q = t.replacingOccurrences(of: "çal", with: "").trimmingCharacters(in: .whitespaces)
+        // ADIM 3: Muzik icerde - YouTube'a disari atma
+        if t.contains("müziği durdur") || t.contains("müziği kapat") || t.contains("muzigi kapat") || t.contains("muzigi durdur") { onTool?("stopMusic", [:]); speak("Müzik durduruldu."); return }
+        if t.contains("müzik") || t.contains("şarkı") || t.contains("çal") || t.contains("cal") {
+            var q = t.replacingOccurrences(of: "çal", with: "").replacingOccurrences(of: "cal", with: "").replacingOccurrences(of: "müzik", with: "").replacingOccurrences(of: "şarkı", with: "").replacingOccurrences(of: "aç", with: "").trimmingCharacters(in: .whitespaces)
             if q.isEmpty { q = "müzik" }
-            onTool?("playMusic", ["query": q]); speak("\(q) YouTube'da açılıyor."); return
+            onTool?("playMusic", ["query": q]); speak("\(q) açılıyor."); return
         }
-        if t.contains("müziği durdur") || t.contains("müziği kapat") { onTool?("stopMusic", [:]); speak("Müzik durduruldu."); return }
         if t.contains("sürüş") && t.contains("kaydet") { onTool?("saveDrive", [:]); speak("Sürüş kaydedildi."); return }
         if t.contains("e-mail") || t.contains("email") || t.contains("mail") || t.contains("e posta") { onTool?("sendMailDirect", [:]); speak("Sürüşün mailine gönderiliyor Sinan."); return }
         askGemini(text)
     }
     func askGemini(_ text: String) {
         let v = getVehicle?()
-        // server.cjs aynisi: veri 30 saniyeden taze mi?
         let fresh = (v?.connected ?? false) && Date().timeIntervalSince(v?.updatedAt ?? Date.distantPast) < 30
         let tLow = text.lowercased()
         let asksCar = tLow.contains("analiz") || tLow.contains("veriler") || tLow.contains("şu an") || tLow.contains("su an") || tLow.contains("motorum") || tLow.contains("aracım") || tLow.contains("aracim") || tLow.contains("hararetim") || tLow.contains("devirim")
-        // server.cjs aynisi: taze veri yoksa araba sorusuna uydurma, goremedigini soyle
         if !fresh && asksCar {
             speak("Sinan, şu an araç verisini göremiyorum. ELM327 bağlantısı yok ya da veri gelmiyor, o yüzden analiz yapamam. Arabada bağlantı kurulunca tekrar sor.")
             return
@@ -570,7 +610,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let fullPrompt = text + vehicleText + (isAnalysis ? " [GECMIS SURUSLER:\n\(historyText)]" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
-        // server.cjs'de tek model var, iPhone REST'te takilmasin diye yedekler kaliyor
         let models = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite"]
         tryNextModel(models, index: 0, fullPrompt: fullPrompt)
     }
@@ -588,7 +627,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(cleanKey)") else { completion("HATA URL"); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // server.cjs'deki systemInstruction ile birebir ayni
         let body: [String: Any] = [
             "systemInstruction": ["parts": [["text": "Sen kullanıcının kişisel asistanısın. Kullanıcıya Sinan diye hitap et. Türkçe, doğal, samimi ve net cevap ver. Spor tesisi, üyelik, tesis veya Odesport gibi konulardan bahsetme, kendini öyle tanıtma. Kullanıcının sorusuna odaklan, gerektiğinde detaylı açıkla."]]],
             "contents": [["parts": [["text": fullPrompt]]]],
@@ -602,9 +640,11 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 print("GEMINI \(model) ERROR \(http.statusCode): \(errText.prefix(500))")
                 completion("HATA \(http.statusCode)"); return
             }
-            guard let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cands = json["candidates"] as? [[String: Any]], let content = cands.first?["content"] as? [String: Any], let parts = content["parts"] as? [[String: Any]], let answer = parts.first?["text"] as? String else {
+            guard let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cands = json["candidates"] as? [[String: Any]], let content = cands.first?["content"] as? [String: Any], let parts = content["parts"] as? [[String: Any]] else {
                 completion("HATA BOS"); return
             }
+            let answer = parts.compactMap { $0["text"] as? String }.joined()
+            if answer.isEmpty { completion("HATA BOS"); return }
             DispatchQueue.main.async { self.speak(answer) }
             completion("OK")
         }.resume()
@@ -619,6 +659,21 @@ struct CameraView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
 }
 
+// ---------- ICERDE MUZIK (WebView) ----------
+struct MusicWebView: UIViewRepresentable {
+    var url: URL
+    func makeUIViewController(context: Context) -> UIViewController {
+        let vc = UIViewController()
+        let web = WKWebView(frame: .zero)
+        web.load(URLRequest(url: url))
+        web.translatesAutoresizingMaskIntoConstraints = false
+        vc.view.addSubview(web)
+        NSLayoutConstraint.activate([web.topAnchor.constraint(equalTo: vc.view.topAnchor), web.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor), web.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor), web.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor)])
+        return vc
+    }
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+}
+
 // ---------- DASHBOARD ----------
 struct ContentView: View {
     @StateObject var ble = BLEManager()
@@ -629,6 +684,9 @@ struct ContentView: View {
     @State private var showCamera = false
     @State private var showDevices = false
     @State private var showFrenAnaliz = false
+    @State private var showMusic = false
+    @State private var musicURL: URL = URL(string: "https://www.youtube.com")!
+    @State private var musicTitle = ""
     @AppStorage("userGmail") var userGmail = ""
     @AppStorage("gmailAppPass") var gmailAppPass = ""
     @State private var mailStatus = ""
@@ -676,6 +734,7 @@ struct ContentView: View {
                     }
                     Button("Sürüşü Kaydet") { logger.saveDrive(ble.vehicle); assistant.speak("Sürüş kaydedildi Sinan.") }.buttonStyle(.bordered)
                     Text("Kayıtlı Sürüş: \(logger.drives.count)").font(.caption).foregroundColor(.white)
+                    Button("Son 10 Gün Analizi") { assistant.speak(logger.localAnalysis(days: 10)) }.buttonStyle(.bordered)
                 }.tabItem { Label("Genel", systemImage: "gauge.with.dots.needle") }.tag(0)
                 MapViewWrapper(location: location).tabItem { Label("Harita", systemImage: "map") }.tag(1)
                 VStack { Text("Fren Analizi").font(.title2).bold(); Text("Fren: \(ble.vehicle.fren) (raw: \(ble.vehicle.frenRaw))"); Button("Fren Analizi Yap") { showFrenAnaliz = true } }.tabItem { Label("Motor", systemImage: "engine.combustion") }.tag(2)
@@ -689,7 +748,8 @@ struct ContentView: View {
                         Button("Sürüşü Kaydet + E-mail Gönder") {
                             logger.saveDrive(ble.vehicle)
                             mailStatus = "Gönderiliyor..."
-                            EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText(), summary: logger.summaryEmail()) { ok, msg in
+                            let fullSummary = logger.summaryEmail() + "\n\nANALIZ:\n" + logger.localAnalysis(days: 10)
+                            EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText(), summary: fullSummary) { ok, msg in
                                 mailStatus = msg; assistant.speak(msg)
                             }
                         }.buttonStyle(.borderedProminent)
@@ -711,12 +771,21 @@ struct ContentView: View {
             }.padding().background(Color(red: 0.05, green: 0.1, blue: 0.2))
         }
         .sheet(isPresented: $showCamera) { CameraView() }
+        .sheet(isPresented: $showMusic) {
+            VStack {
+                HStack { Text(musicTitle).bold(); Spacer(); Button("Kapat") { showMusic = false; assistant.speak("Müzik durduruldu.") } }.padding()
+                MusicWebView(url: musicURL)
+            }
+        }
         .onAppear {
             assistant.onTool = { tool, params in
                 if tool == "playMusic" {
                     let q = (params["query"] as? String ?? "müzik").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-                    if let url = URL(string: "https://www.youtube.com/results?search_query=\(q)") { UIApplication.shared.open(url) }
+                    musicTitle = params["query"] as? String ?? "Müzik"
+                    musicURL = URL(string: "https://www.youtube.com/results?search_query=\(q)") ?? URL(string: "https://www.youtube.com")!
+                    showMusic = true
                 }
+                if tool == "stopMusic" { showMusic = false }
                 if tool == "openRoute" {
                     let q = (params["query"] as? String ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
                     if let url = URL(string: "http://maps.apple.com/?q=\(q)&dirflg=d") { UIApplication.shared.open(url) }
@@ -730,7 +799,9 @@ struct ContentView: View {
                 if tool == "saveDrive" { logger.saveDrive(ble.vehicle) }
                 if tool == "sendMailDirect" {
                     logger.saveDrive(ble.vehicle)
-                    EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText(), summary: logger.summaryEmail()) { ok, msg in
+                    let withAnalysis = (params["withAnalysis"] as? Bool) ?? false
+                    let fullSummary = logger.summaryEmail() + (withAnalysis ? "\n\nANALIZ:\n" + logger.localAnalysis(days: 10) : "")
+                    EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText(), summary: fullSummary) { ok, msg in
                         mailStatus = msg; assistant.speak(msg)
                     }
                 }
@@ -740,6 +811,7 @@ struct ContentView: View {
             assistant.getHistory = { logger.summaryForAI() }
             assistant.getEmailCSV = { logger.csvText() }
             assistant.getEmailSummary = { logger.summaryEmail() }
+            assistant.getAnalysis = { days in logger.localAnalysis(days: days) }
             Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
                 if ble.vehicle.connected && ble.vehicle.rpm > 0 { logger.saveDrive(ble.vehicle) }
             }
