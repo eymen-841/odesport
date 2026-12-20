@@ -1,6 +1,5 @@
 // ODESport - iPhone Tam Sürüm - JFIND JF327
-// Android'deki gibi direkt mail - Mail ekrani acilmaz
-// Android gibi surekli dinleme + kapanma duzeltmesi + ozetli mail
+// Android gibi: surekli dinleme + rota + 503 duzeltmesi + ozetli mail
 import SwiftUI
 import CoreBluetooth
 import MapKit
@@ -78,7 +77,6 @@ class DriveLogger: ObservableObject {
         s += "ORTALAMA hararet:\(avgCool) ortalama voltaj:\(String(format: "%.2f", avgVolt)) ilk kayit voltaj:\(String(format: "%.2f", firstVolt)) son kayit voltaj:\(String(format: "%.2f", lastVolt))\n"
         return s
     }
-    // YENI - Android'deki gibi ozetli mail metni
     func summaryEmail() -> String {
         if drives.isEmpty { return "Henuz kayitli surus yok." }
         let last = drives.suffix(50)
@@ -309,7 +307,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 }
 
-// ---------- ASİSTAN - SUREKLI DINLEME + KAPANMA DUZELTMESI + SICAK SES ----------
+// ---------- ASİSTAN ----------
 class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var isListening = false
     @Published var lastHeard = ""
@@ -326,18 +324,17 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var isFinishing = false
     private var silenceTimer: Timer?
-    // YENI - Android gibi surekli dinleme
     private var continuousMode = false
     private var userStoppedMic = false
+    private var lastSpoken = ""
     override init() { super.init(); synth.delegate = self }
-    // Konusma bitince mikrofonu tekrar ac - kapanmayi onler
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         if continuousMode && !userStoppedMic {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.listen() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.listen() }
         }
     }
     func speak(_ text: String) {
-        // YENI - Konusurken mikrofonu sessizce durdur, kavga olmasin, uygulama atmasin
+        lastSpoken = text.lowercased()
         stopListeningInternal()
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
@@ -350,7 +347,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         } else {
             u.voice = AVSpeechSynthesisVoice(language: "tr-TR")
         }
-        // YENI - Daha yavas, daha dogal ton
         u.rate = 0.45
         u.pitchMultiplier = 1.02
         u.volume = 1.0
@@ -359,7 +355,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         synth.speak(u)
         DispatchQueue.main.async { self.lastAnswer = text }
     }
-    // Ic kullanim - konusurken mikrofonu kapat ama surekli modu bozma
     private func stopListeningInternal() {
         isFinishing = true
         silenceTimer?.invalidate()
@@ -374,8 +369,9 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         continuousMode = false
         stopListeningInternal()
         if speakText {
-            // Mikrofonu kapattik, tekrar acma - didFinish tetiklenmesin diye kisa bekle
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                self.userStoppedMic = true
+                self.continuousMode = false
                 self.speak("Mikrofon kapatıldı Sinan.")
                 self.userStoppedMic = true
                 self.continuousMode = false
@@ -393,7 +389,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
     func listen() {
         guard !isListening else { return }
-        // Eger kullanici kapat dediyse acma
         if userStoppedMic && !continuousMode { return }
         isListening = true
         isFinishing = false
@@ -403,7 +398,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         SFSpeechRecognizer.requestAuthorization { _ in }
         AVAudioSession.sharedInstance().requestRecordPermission { _ in }
         let session = AVAudioSession.sharedInstance()
-        // Ayni kategori, surekli degistirme - kapanmanin sebebi buydu
         try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .duckOthers, .allowBluetooth])
         try? session.setActive(true, options: .notifyOthersOnDeactivation)
         audioEngine = AVAudioEngine()
@@ -426,7 +420,6 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 self.request?.endAudio(); self.request = nil
                 if !text.isEmpty { self.lastHeard = text; self.handleCommand(text) }
                 else if self.continuousMode && !self.userStoppedMic {
-                    // Bos dinleme - tekrar dinle, kapanma
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.listen() }
                 }
             }
@@ -435,24 +428,36 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             if let t = res?.bestTranscription.formattedString, !t.isEmpty {
                 lastText = t
                 let low = t.lowercased()
+                if low.contains("bakıyorum") || low.contains("bakıyor") || low.contains("mikrofon kapatıldı") || low == self.lastSpoken { return }
                 if low.contains("mikrofonu kapat") || low.contains("mikrofon kapat") || low.contains("dinlemeyi durdur") || low.contains("dinlemeyi kapat") || low.contains("sus") {
                     self.stopListening(speakText: true)
                     return
                 }
                 DispatchQueue.main.async {
                     self.silenceTimer?.invalidate()
-                    // 2.2 sn sessizlik = cumle bitti
                     self.silenceTimer = Timer.scheduledTimer(withTimeInterval: 2.2, repeats: false) { _ in finish(with: lastText) }
                 }
             }
             if res?.isFinal == true { finish(with: lastText) }
             if error != nil { finish(with: lastText) }
         }
-        // YENI - 20 sn'de kapatma yok, Android gibi hep dinle
     }
     func handleCommand(_ text: String) {
         let t = text.lowercased()
         if t.contains("mikrofonu kapat") || t.contains("mikrofon kapat") || t.contains("dinlemeyi") { speak("Mikrofon kapatıldı Sinan."); userStoppedMic = true; continuousMode = false; return }
+        if t.contains("rota") || t.contains("yol tarifi") || t.contains("navigasyon") || t.contains("nasıl giderim") || t.contains("giderim") {
+            var dest = t
+            for w in ["rota", "koyar mısın", "koyar misin", "koy", "aç", "ac", "yol tarifi", "navigasyon", "nasıl giderim", "nasıl", "giderim", "bana", "lütfen", "lutfen", "e", "a", "ye", "ya"] { dest = dest.replacingOccurrences(of: w, with: "") }
+            dest = dest.trimmingCharacters(in: .whitespacesAndNewlines)
+            if dest.isEmpty { dest = "Maltepe" }
+            onTool?("showTab", ["index": 1])
+            onTool?("openRoute", ["query": dest])
+            speak("\(dest) için rota açılıyor Sinan, hadi gidelim mi?")
+            return
+        }
+        if t.contains("benzin") || t.contains("benzinci") || t.contains("yakıt al") {
+            onTool?("showTab", ["index": 1]); onTool?("openRoute", ["query": "en yakın benzinci"]); speak("En yakın benzinci için rota açılıyor."); return
+        }
         if t.contains("genel") && (t.contains("sekme") || t.contains("geç") || t.contains("aç")) { onTool?("showTab", ["index": 0]); speak("Genel sekmesine geçiyorum."); return }
         if t.contains("harita") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 1]); speak("Harita açılıyor."); return }
         if t.contains("motor") && (t.contains("sekme") || t.contains("geç") || t.contains("aç") || t.contains("göster")) { onTool?("showTab", ["index": 2]); speak("Motor sekmesine geçiyorum."); return }
@@ -482,27 +487,35 @@ class AIAssistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let fullPrompt = text + " " + vehicleText + (isAnalysis ? " [GECMIS SURUSLER:\n\(historyText)]" : "")
         let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanKey.isEmpty { speak("Sinan, API anahtari bos, GitHub Secrets kontrol edilmeli."); return }
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\(cleanKey)") else { speak("Anahtar hatası var."); return }
+        speak("Bakıyorum Sinan...")
+        askGeminiWithModel("gemini-2.0-flash", fullPrompt: fullPrompt) { ok in
+            if !ok {
+                self.askGeminiWithModel("gemini-1.5-flash", fullPrompt: fullPrompt) { ok2 in
+                    if !ok2 {
+                        DispatchQueue.main.async { self.speak("Gemini şu an biraz yoğun Sinan, hani bir daha deneyelim mi? Başka bir şey ister misin?") }
+                    }
+                }
+            }
+        }
+    }
+    private func askGeminiWithModel(_ model: String, fullPrompt: String, completion: @escaping (Bool) -> Void) {
+        let cleanKey = GEMINI_API_KEY.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(cleanKey)") else { completion(false); return }
         var req = URLRequest(url: url); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
-            // YENI - Android gibi: kisa, sohbet gibi, sonunda soru sor
             "system_instruction": ["parts": [["text": "Sen Sinan'in yol arkadasi, samimi bir dostusun, abi gibi konus. Kullaniciya Sinan diye hitap et ama her cumleye Sinan diye baslama. Turkce, sicak, dogal, sohbet eder gibi konus. Cok kisa cevap ver, en fazla 3-4 kisa cumle. Madde madde anlatma, uzun anlatma. Hani, bak, yani gibi sohbet kelimeleri kullan. Arada moral ver: Harika bir gun olsun, gayet iyi gidiyorsun, merak etme gibi. Cevabin sonunda mutlaka sohbeti devam ettiren bir soru sor: Begendin mi? Baska bir sey ister misin? Devam edelim mi? gibi. Spor tesisi, uyelik, tesis veya Odesport gibi konulardan bahsetme, kendini oyle tanitma. Kullanicinin sorusuna odaklan. KRITIK KURAL: Sayisal degerleri SADECE arac verisinden ve gecmis suruslerden al. Veride olmayan bir degeri ASLA tahmin etme veya turetme; yoksa acikca bu veri yok de. Analiz sorusunda trend yorumla: hararet stabil mi, voltaj dusuyor mu, yuksek devir kullanimi var mi?"]]],
             "contents": [["parts": [["text": fullPrompt]]]],
             "generationConfig": ["maxOutputTokens": 350]
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        speak("Bakıyorum Sinan...")
         URLSession.shared.dataTask(with: req) { data, response, error in
-            if let error = error { DispatchQueue.main.async { self.speak("Bağlantı hatası: \(error.localizedDescription)") }; return }
-            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                let errText = String(data: data ?? Data(), encoding: .utf8) ?? "bilinmeyen hata"
-                DispatchQueue.main.async { self.speak("Gemini hatası \(http.statusCode): \(errText.prefix(400))") }; return
-            }
+            if error != nil { completion(false); return }
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 { completion(false); return }
             guard let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cands = json["candidates"] as? [[String: Any]], let content = cands.first?["content"] as? [String: Any], let parts = content["parts"] as? [[String: Any]], let answer = parts.first?["text"] as? String else {
-                let errText = String(data: data ?? Data(), encoding: .utf8) ?? "bilinmeyen hata"
-                DispatchQueue.main.async { self.speak("Hata: \(errText.prefix(300))") }; return
+                completion(false); return
             }
             DispatchQueue.main.async { self.speak(answer) }
+            completion(true)
         }.resume()
     }
 }
@@ -612,6 +625,10 @@ struct ContentView: View {
                 if tool == "playMusic" {
                     let q = (params["query"] as? String ?? "müzik").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
                     if let url = URL(string: "https://www.youtube.com/results?search_query=\(q)") { UIApplication.shared.open(url) }
+                }
+                if tool == "openRoute" {
+                    let q = (params["query"] as? String ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+                    if let url = URL(string: "http://maps.apple.com/?q=\(q)&dirflg=d") { UIApplication.shared.open(url) }
                 }
                 if tool == "openCamera" { showCamera = true }
                 if tool == "closeCamera" { showCamera = false }
