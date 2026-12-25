@@ -1464,253 +1464,232 @@ struct CameraView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
 }
 
-struct MusicWebView: UIViewControllerRepresentable {
-    var url: URL
-    func makeUIViewController(context: Context) -> UIViewController {
-        let vc = UIViewController()
-        let web = WKWebView(frame: .zero)
-        web.load(URLRequest(url: url))
-        web.translatesAutoresizingMaskIntoConstraints = false
-        vc.view.addSubview(web)
-        NSLayoutConstraint.activate([
-            web.topAnchor.constraint(equalTo: vc.view.topAnchor),
-            web.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor),
-            web.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
-            web.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor)
-        ])
-        return vc
-    }
-    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
-}
-
 struct ContentView: View {
-    @StateObject var ble = BLEManager()
-    @StateObject var assistant = AIAssistant()
-    @StateObject var location = LocationManager()
-    @StateObject var logger = DriveLogger()
-    @StateObject var trips = TripManager()
-    @StateObject var drivers = DriverManager()
-    @StateObject var valet = ValetManager()
-    @StateObject var nav = NavManager()
+    @StateObject var ble = BLEManager.shared
+    @StateObject var nav = NavigationManager()
+    @StateObject var settings = SettingsManager.shared
     @State private var selectedMenu = 0
-    @State private var showCamera = false
-    @State private var showDevices = false
-    @State private var showMusic = false
-    @State private var musicURL: URL = URL(string: "https://www.youtube.com")!
-    @State private var musicTitle = ""
-    @State private var newDriverName = ""
-    @AppStorage("userGmail") var userGmail = ""
-    @AppStorage("gmailAppPass") var gmailAppPass = ""
-    @State private var mailStatus = ""
+    @State private var showSettings = false
+    @State private var assistantListening = false
+    @State private var showAssistantPanel = false
+    @State private var assistantText = ""
+    @State private var chatMessages: [ChatMessage] = []
+    @State private var userInput = ""
+    @State private var isProcessingAI = false
+    @State private var showFullChat = false
+    @State private var lastSiriText = ""
+    @State private var showTripSummary = false
+    @State private var showClearDTCConfirm = false
+    @State private var tripStartTime: Date?
+    @State private var tripMaxSpeed: Double = 0
+    @State private var tripDistance: Double = 0
+    @State private var lastSpeedForTrip: Double = 0
+    @State private var showDTCSheet = false
+    @State private var tripFuelStart: Double?
+    @State private var isListening = false
+    @State private var micPulse = false
+    @State private var lastAniFrenSpeed: Double = 0
+    @State private var lastAniFrenTime = Date()
 
-    // Menüler: 0 Genel, 1 Motor, 2 Yakit, 3 Arizalar, 4 Suruculer, 5 Surusler, 6 Bakim, 7 Asistan, 8 Ayarlar
-    let menus = ["Genel","Motor","Yakıt","Arızalar","Sürücüler","Sürüşler","Bakım","Asistan","Ayarlar"]
-    let menuIcons = ["square.grid.2x2","slider.horizontal.3","drop.fill","exclamationmark.triangle","person.2","clock","wrench","mic","gear"]
+    let menus = ["Genel", "Motor", "Arızalar", "Asistan", "Ayarlar"]
+    let menuIcons = ["square.grid.2x2", "engine.combustion", "exclamationmark.triangle", "waveform", "gearshape"]
 
     var body: some View {
-        ZStack {
-            Color(red: 0.03, green: 0.05, blue: 0.12).ignoresSafeArea()
-            VStack(spacing: 0) {
-                // ÜST BAR
-                HStack {
-                    Text("ODESPORT").bold().foregroundColor(.cyan)
-                    Text("Sinan Dündar").font(.caption).foregroundColor(.white)
-                    Spacer()
-                    Text(ble.status).font(.caption2).foregroundColor(ble.vehicle.connected ? .green : .red)
-                    TopStat(title: "HIZ", value: "\(ble.vehicle.speed) km/h")
-                    TopStat(title: "DEVİR", value: "\(ble.vehicle.rpm) rpm")
-                    TopStat(title: "VİTES", value: ble.vehicle.gear)
-                    TopStat(title: "YAKIT", value: "%\(Int(ble.vehicle.fuelLevel))")
-                    TopStat(title: "SOĞUTMA", value: "\(ble.vehicle.coolant)°")
-                }.padding(8).background(Color.black.opacity(0.3))
-
-                HStack(alignment: .top, spacing: 0) {
-                    // SOL MENÜ
-                    VStack(spacing: 14) {
-                        ForEach(0..<menus.count, id: \.self) { i in
-                            Button { selectedMenu = i } {
-                                VStack(spacing: 2) {
-                                    Image(systemName: menuIcons[i]).foregroundColor(selectedMenu == i ? .cyan : .gray)
-                                    Text(menus[i]).font(.caption2).foregroundColor(selectedMenu == i ? .cyan : .gray)
+        GeometryReader { geo in
+            let isCompact = geo.size.width < 600
+            ZStack {
+                Color(red: 0.06, green: 0.08, blue: 0.12).ignoresSafeArea()
+                HStack(spacing: 0) {
+                    if !isCompact {
+                        // SOL MENÜ - Android'deki gibi
+                        VStack(spacing: 24) {
+                            Text("🚗").font(.system(size: 36))
+                            Text("ODESPORT").font(.system(size: 11, weight: .black)).foregroundColor(.white)
+                            Text("FORD").font(.system(size: 9, weight: .bold)).foregroundColor(.gray)
+                            Spacer()
+                            ForEach(0..<menus.count, id: \.self) { i in
+                                Button {
+                                    selectedMenu = i
+                                    if i == 4 { showSettings = true }
+                                } label: {
+                                    VStack(spacing: 4) {
+                                        Image(systemName: menuIcons[i]).font(.system(size: 20))
+                                        Text(menus[i]).font(.system(size: 10, weight: .bold))
+                                    }
+                                    .foregroundColor(selectedMenu == i ? .cyan : .gray)
+                                    .frame(width: 72, height: 56)
+                                    .background(selectedMenu == i ? Color.cyan.opacity(0.15) : Color.clear)
+                                    .cornerRadius(14)
                                 }
-                            }.padding(5).background(selectedMenu == i ? Color.cyan.opacity(0.15) : Color.clear).cornerRadius(10)
+                            }
+                            Spacer()
+                            // Bağlantı
+                            VStack(spacing: 4) {
+                                Circle().fill(ble.isConnected ? Color.green : Color.red).frame(width: 10, height: 10)
+                                Text(ble.isConnected ? "BAĞLI" : "BAĞLI DEĞİL").font(.system(size: 8, weight: .bold)).foregroundColor(.gray)
+                            }
+                            Button {
+                                if ble.isConnected { ble.disconnect() } else { ble.startScan() }
+                            } label: {
+                                Text(ble.isConnected ? "Kes" : "Bağlan").font(.system(size: 11, weight: .bold)).foregroundColor(.white).padding(.horizontal, 10).padding(.vertical, 6).background(Color.cyan).cornerRadius(10)
+                            }
                         }
-                    }.padding(.vertical, 10).frame(width: 62)
-
-                    // ORTA ALAN
-                    ScrollView {
-                        if selectedMenu == 0 {
-                            // GENEL - Fotoğraftaki kartlar
-                            VStack(alignment: .leading) {
-                                Text("SİSTEM DURUMU").foregroundColor(.cyan).tracking(3).font(.caption).padding(.bottom, 6)
-                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                                    DashboardCard(title: "MOTOR DEVRİ", value: "\(ble.vehicle.rpm)", unit: "rpm")
-                                    DashboardCard(title: "HIZ", value: "\(ble.vehicle.speed)", unit: "km/h")
-                                    DashboardCard(title: "MOTOR SICAKLIĞI", value: "\(ble.vehicle.coolant)", unit: "°C")
-                                    DashboardCard(title: "EGZOZ SAĞLIĞI", value: "--", unit: "V")
-                                    DashboardCard(title: "YAKIT SEVİYESİ", value: String(format: "%.1f", ble.vehicle.fuelLevel), unit: "%")
-                                    DashboardCard(title: "BATARYA", value: ble.vehicle.voltage <= 0 ? "okunmadı" : String(format: "%.1f", ble.vehicle.voltage), unit: "V")
-                                    DashboardCard(title: "MOTOR SAATİ", value: "--", unit: "sa")
-                                    DashboardCard(title: "MOTOR YÜKÜ", value: String(format: "%.1f", ble.vehicle.load), unit: "%")
-                                    DashboardCard(title: "EMME SICAKLIĞI", value: "\(ble.vehicle.intakeTemp)", unit: "°C")
-                                    DashboardCard(title: "MAF", value: String(format: "%.1f", ble.vehicle.maf), unit: "g/s")
-                                    DashboardCard(title: "DIŞ HAVA", value: ble.vehicle.disSicaklik == 0 ? "--" : "\(ble.vehicle.disSicaklik)", unit: "°C")
-                                    DashboardCard(title: "ATEŞLEME AVANSI", value: String(format: "+%.1f", ble.vehicle.advance), unit: "°")
+                        .padding(.vertical, 20)
+                        .frame(width: 96)
+                        .background(Color(red: 0.09, green: 0.11, blue: 0.16))
+                    }
+                    // SAĞ İÇERİK
+                    VStack(spacing: 0) {
+                        // ÜST BAR
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(menus[selectedMenu].uppercased()).font(.system(size: 22, weight: .black)).foregroundColor(.white)
+                                Text("\(ble.deviceName.isEmpty ? "JFIND JF327" : ble.deviceName) • \(ble.protocolName)").font(.system(size: 11)).foregroundColor(.gray)
+                            }
+                            Spacer()
+                            // Vites + Yakıt - hep görünsün
+                            HStack(spacing: 8) {
+                                VStack(spacing: 0) { Text("VİTES").font(.system(size: 8, weight: .bold)).foregroundColor(.gray); Text(ble.gear).font(.system(size: 16, weight: .black)).foregroundColor(.white) }
+                                    .padding(.horizontal, 12).padding(.vertical, 6).background(Color.white.opacity(0.08)).cornerRadius(10)
+                                VStack(spacing: 0) { Text("YAKIT").font(.system(size: 8, weight: .bold)).foregroundColor(.gray); Text(String(format: "%.0f%%", ble.fuelLevel)).font(.system(size: 16, weight: .black)).foregroundColor(.white) }
+                                    .padding(.horizontal, 12).padding(.vertical, 6).background(Color.white.opacity(0.08)).cornerRadius(10)
+                                if isCompact {
+                                    Button { showSettings = true } label: { Image(systemName: "gearshape").foregroundColor(.white) }
                                 }
+                            }
+                        }
+                        .padding(.horizontal, 20).padding(.top, 16)
 
-                                // ASİSTAN BALONCUĞU
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack { Text("ODESPORT ASİSTAN").font(.caption).bold().foregroundColor(.cyan); Spacer(); Text("X").foregroundColor(.gray) }
-                                    if !assistant.lastHeard.isEmpty {
-                                        Text(assistant.lastHeard).font(.caption).foregroundColor(.white).padding(8).background(Color.cyan.opacity(0.15)).cornerRadius(8)
-                                    }
-                                    if !assistant.lastAnswer.isEmpty {
-                                        Text(assistant.lastAnswer).font(.caption).foregroundColor(.white)
-                                    }
-                                    Text(assistant.isListening ? "DİNLİYORUM..." : "Konuşmak için mikrofona bas").font(.caption2).foregroundColor(.gray).frame(maxWidth: .infinity)
-                                }.padding(10).background(Color.white.opacity(0.05)).cornerRadius(12).padding(.top, 10)
+                        // Bağlı değilse uyarı
+                        if !ble.isConnected {
+                            HStack { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.yellow); Text("ELM327 bağlı değil. Araca tak, kontağı aç, Bağlan'a bas.").font(.system(size: 12)).foregroundColor(.white); Spacer(); Button("Bağlan") { ble.startScan() }.foregroundColor(.cyan).font(.system(size: 12, weight: .bold)) }
+                            .padding(12).background(Color.yellow.opacity(0.12)).cornerRadius(12).padding(.horizontal, 20).padding(.top, 12)
+                        }
 
-                                // ALT BAR: VİTES / MİKROFON / GAZ
-                                HStack {
-                                    VStack(alignment: .leading) {
-                                        Text(ble.vehicle.gear).font(.title2).foregroundColor(.white)
-                                        Text("FREN").font(.caption).foregroundColor(.cyan)
-                                        Text(ble.vehicle.fren).font(.title3).foregroundColor(.white)
+                        ScrollView {
+                            VStack(spacing: 16) {
+                                if selectedMenu == 0 {
+                                    // GENEL - Android fotoğrafındaki gibi
+                                    HStack(spacing: 14) {
+                                        DashboardCard(title: "MOTOR SICAKLIĞI", value: ble.coolantTemp > -40 ? String(format: "%.0f°", ble.coolantTemp) : "--", unit: "°C", icon: "thermometer", color: ble.coolantTemp > 105 ? .red : .orange, sub: ble.coolantTemp > 105 ? "HARARET!" : "Normal")
+                                        DashboardCard(title: "BATARYA", value: ble.voltage > 0 ? String(format: "%.1f", ble.voltage) : "--", unit: "V", icon: "bolt.fill", color: .yellow, sub: ble.voltage < 12 ? "Düşük" : "Normal")
+                                        DashboardCard(title: "DIŞ HAVA", value: ble.ambientTemp > -40 ? String(format: "%.0f°", ble.ambientTemp) : "--", unit: "°C", icon: "cloud.sun", color: .cyan, sub: "İstanbul")
                                     }
-                                    Spacer()
-                                    Button { assistant.toggleMic() } {
-                                        ZStack {
-                                            Circle().stroke(Color.cyan.opacity(0.4), lineWidth: 2).frame(width: 72, height: 72)
-                                            Image(systemName: assistant.isListening ? "mic.fill" : "mic").font(.title).foregroundColor(.cyan)
+                                    HStack(spacing: 14) {
+                                        DashboardCard(title: "MOTOR DEVRİ", value: String(format: "%.0f", ble.rpm), unit: "rpm", icon: "gauge.with.dots.needle.33percent", color: .cyan, sub: ble.rpm > 3500 ? "Yüksek devir" : "Rölanti / Normal")
+                                        DashboardCard(title: "HIZ", value: String(format: "%.0f", ble.speed), unit: "km/s", icon: "speedometer", color: .green, sub: "Anlık")
+                                        DashboardCard(title: "YAKIT SEVİYESİ", value: String(format: "%.0f", ble.fuelLevel), unit: "%", icon: "fuelpump.fill", color: .blue, sub: "Ford 2216C1 + 012F")
+                                    }
+                                    HStack(spacing: 14) {
+                                        DashboardCard(title: "EGZOZ SAĞLIĞI", value: ble.egzozVolt > 0 ? String(format: "%.2f", ble.egzozVolt) : "--", unit: "V", icon: "wind", color: .purple, sub: "0115 - O2 Sensör 2")
+                                        DashboardCard(title: "MOTOR SAATİ", value: ble.motorSaati > 0 ? String(format: "%.1f", ble.motorSaati) : "--", unit: "sa", icon: "clock", color: .orange, sub: "Bağlı kalınan süre")
+                                        DashboardCard(title: "ANİ FREN", value: "\(ble.aniFrenCount)", unit: "kez", icon: "exclamationmark.octagon.fill", color: .red, sub: "Bu sürüşte")
+                                    }
+                                    // GAZ - FREN - KLİMA - KOMPRESÖR şeridi
+                                    HStack(spacing: 12) {
+                                        StatusPill(label: "GAZ", value: String(format: "%.0f%%", ble.throttle), active: ble.throttle > 2, color: .cyan)
+                                        StatusPill(label: "FREN", value: ble.isBraking ? "BASILI" : "BIRAKILI", active: ble.isBraking, color: .red)
+                                        StatusPill(label: "KLİMA", value: ble.isACOn ? "AÇIK" : "KAPALI", active: ble.isACOn, color: .blue)
+                                        StatusPill(label: "KOMPRESÖR", value: ble.isCompressorOn ? "AÇIK" : "KAPALI", active: ble.isCompressorOn, color: .green)
+                                    }
+                                    .padding(12).background(Color.white.opacity(0.05)).cornerRadius(16)
+                                    // ARIZA ÖZETİ
+                                    if !ble.dtcCodes.isEmpty {
+                                        HStack { Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.yellow); Text("\(ble.dtcCodes.count) arıza kodu var").foregroundColor(.white).font(.system(size: 13, weight: .bold)); Spacer(); Button("Gör") { selectedMenu = 2 }.foregroundColor(.cyan) }
+                                        .padding(12).background(Color.yellow.opacity(0.1)).cornerRadius(12)
+                                    }
+                                } else if selectedMenu == 1 {
+                                    // MOTOR
+                                    HStack(spacing: 14) {
+                                        DashboardCard(title: "MOTOR YÜKÜ", value: String(format: "%.0f%%", ble.engineLoad), unit: "%", icon: "engine.combustion", color: .orange, sub: "0104")
+                                        DashboardCard(title: "GAZ PEDALI", value: String(format: "%.0f%%", ble.throttle), unit: "%", icon: "pedal", color: .cyan, sub: "0111")
+                                        DashboardCard(title: "EMME SICAKLIĞI", value: String(format: "%.0f°", ble.intakeTemp), unit: "°C", icon: "thermometer.sun", color: .yellow, sub: "010F")
+                                    }
+                                    HStack(spacing: 14) {
+                                        DashboardCard(title: "MAF", value: String(format: "%.1f", ble.maf), unit: "g/s", icon: "wind", color: .green, sub: "0110")
+                                        DashboardCard(title: "ATEŞLEME AVANSI", value: String(format: "%.0f°", ble.timingAdvance), unit: "°", icon: "bolt", color: .purple, sub: "010E")
+                                        DashboardCard(title: "DIŞ HAVA", value: String(format: "%.0f°", ble.ambientTemp), unit: "°C", icon: "cloud", color: .cyan, sub: "0146")
+                                    }
+                                    HStack(spacing: 14) {
+                                        DashboardCard(title: "KISA TRİM STFT", value: String(format: "%+.1f%%", ble.stft), unit: "%", icon: "chart.line.uptrend.xyaxis", color: .teal, sub: "0106")
+                                        DashboardCard(title: "UZUN TRİM LTFT", value: String(format: "%+.1f%%", ble.ltft), unit: "%", icon: "chart.line.downtrend.xyaxis", color: .teal, sub: "0107")
+                                        DashboardCard(title: "O2 - 0115", value: ble.egzozVolt > 0 ? String(format: "%.2f V", ble.egzozVolt) : "--", unit: "V", icon: "waveform.path", color: .purple, sub: "Egzoz sensörü")
+                                    }
+                                } else if selectedMenu == 2 {
+                                    // ARIZALAR
+                                    VStack(alignment: .leading, spacing: 12) {
+                                        HStack { Text("Arıza Kodları").font(.system(size: 16, weight: .black)).foregroundColor(.white); Spacer(); Button("Tara") { ble.requestDTCs() }.foregroundColor(.cyan); Button("Sil") { showClearDTCConfirm = true }.foregroundColor(.red) }
+                                        if ble.dtcCodes.isEmpty {
+                                            Text("Arıza kodu yok. Tertemiz 🟢").foregroundColor(.gray).font(.system(size: 13)).padding(.vertical, 20)
+                                        } else {
+                                            ForEach(ble.dtcCodes, id: \.self) { code in
+                                                HStack { Text(code).font(.system(size: 15, weight: .bold)).foregroundColor(.white); Spacer(); Text(DTCDatabase.description(for: code)).font(.system(size: 12)).foregroundColor(.gray) }.padding(12).background(Color.white.opacity(0.06)).cornerRadius(12)
+                                            }
                                         }
-                                    }
-                                    Spacer()
-                                    VStack(alignment: .trailing) {
-                                        Text(ble.vehicle.klima).font(.title2).foregroundColor(.white)
-                                        Text("GAZ PEDALI").font(.caption).foregroundColor(.cyan)
-                                        Text(String(format: "%.1f %%", ble.vehicle.throttle)).font(.title3).foregroundColor(.white)
-                                    }
-                                }.padding(.top, 10)
-
-                                // HIZLI BUTONLAR - eski koddan
-                                Button("ELM327'yi Ara - JFIND JF327") { ble.startScan(); showDevices = true }.buttonStyle(.borderedProminent).padding(.top, 10)
-                                if showDevices {
-                                    ForEach(ble.foundDevices, id: \.identifier) { dev in
-                                        Button(dev.name ?? "İsimsiz") { ble.connect(to: dev); showDevices = false }.buttonStyle(.bordered)
-                                    }
+                                    }.padding(16).background(Color.white.opacity(0.05)).cornerRadius(16)
+                                } else if selectedMenu == 3 {
+                                    // ASİSTAN
+                                    VStack(spacing: 12) {
+                                        Text("Gemini Asistan").font(.system(size: 18, weight: .black)).foregroundColor(.white)
+                                        Text("Mikrofona bas, konuş. Örn: 'Yakıtım ne durumda?'").font(.system(size: 12)).foregroundColor(.gray).multilineTextAlignment(.center)
+                                        Button { showAssistantPanel = true } label: { Text("Asistanı Aç").foregroundColor(.white).padding().frame(maxWidth: .infinity).background(Color.cyan).cornerRadius(14) }
+                                    }.padding(16).background(Color.white.opacity(0.05)).cornerRadius(16)
                                 }
-                                Button("Sürüşü Kaydet") { logger.saveDrive(ble.vehicle); assistant.speak("Sürüş kaydedildi Sinan.") }.buttonStyle(.bordered)
-                                Text("Kayıtlı Sürüş: \(logger.drives.count) - Sefer: \(trips.trips.count)").font(.caption).foregroundColor(.white)
-                            }.padding(10)
-                        } else if selectedMenu == 1 {
-                            // MOTOR - eski Motor sekmesi
-                            VStack(spacing: 10) {
-                                Text("Fren: \(ble.vehicle.fren) (raw: \(ble.vehicle.frenRaw))")
-                                Text("Klima: \(ble.vehicle.klima) (ham: \(ble.vehicle.klimaRaw))")
-                                Text("Vites: \(ble.vehicle.gear) (ham: \(ble.vehicle.gearRaw))")
-                                Text("Kompresör: \(ble.vehicle.kompresor)")
-                                Button("Kodları Oku (03)") { ble.readDTCs() }.buttonStyle(.bordered)
-                                Button("Kodları Sil (04)") { ble.clearDTCs() }.buttonStyle(.bordered)
-                                Text(ble.dtcStatus).font(.caption)
-                            }.foregroundColor(.white).padding()
-                        } else if selectedMenu == 3 {
-                            VStack { Text("ARIZALAR").bold().foregroundColor(.white); Text(ble.dtcStatus).foregroundColor(.white); ForEach(ble.vehicle.dtcs, id: \.self) { Text($0).foregroundColor(.red) } }.padding()
-                        } else if selectedMenu == 7 {
-                            AssistantPanel(assistant: assistant)
-                        } else if selectedMenu == 8 {
-                            VStack(spacing: 12) {
-                                Text("E-MAIL AYARI").bold().foregroundColor(.white)
-                                TextField("Gmail adresin", text: $userGmail).textFieldStyle(.roundedBorder)
-                                SecureField("Gmail Uygulama Şifresi", text: $gmailAppPass).textFieldStyle(.roundedBorder)
-                                Button("Sürüşü Kaydet + E-mail Gönder") {
-                                    logger.saveDrive(ble.vehicle)
-                                    let full = logger.summaryEmail() + "\n\nANALIZ:\n" + logger.localAnalysis(days: 10)
-                                    EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText(), summary: full) { _, msg in mailStatus = msg; assistant.speak(msg) }
-                                }.buttonStyle(.borderedProminent)
-                                Text(mailStatus).font(.caption).foregroundColor(.white)
-                                Button("Kamerayı Aç") { showCamera = true }
-                            }.padding()
-                        } else {
-                            // Yakıt, Sürücüler, Sürüşler, Bakım - şimdilik özet
-                            VStack {
-                                Text(menus[selectedMenu]).font(.title2).bold().foregroundColor(.white)
-                                Text("Son Sefer: \(trips.ozet())").foregroundColor(.white).font(.caption).padding()
-                                Text("Kayıtlı Sürüş: \(logger.drives.count)").foregroundColor(.white).font(.caption)
-                                if selectedMenu == 4 {
-                                    Picker("Sürücü", selection: $drivers.activeId) { ForEach(drivers.drivers) { d in Text(d.name).tag(d.id as UUID?) } }.pickerStyle(.segmented)
-                                    HStack { TextField("Yeni sürücü", text: $newDriverName).textFieldStyle(.roundedBorder); Button("Ekle") { if !newDriverName.isEmpty { drivers.add(name: newDriverName); newDriverName = "" } } }
-                                }
-                            }.padding()
+                            }
+                            .padding(20)
                         }
+                        // ALT MİKROFON BAR - Android'deki gibi
+                        HStack(spacing: 16) {
+                            Button { showTripSummary = true } label: { Image(systemName: "flag.checkered").font(.system(size: 18)).foregroundColor(.white).frame(width: 48, height: 48).background(Color.white.opacity(0.1)).clipShape(Circle()) }
+                            Spacer()
+                            Button {
+                                isListening.toggle()
+                                if isListening { startListening() } else { stopListening() }
+                            } label: {
+                                ZStack { if isListening { Circle().fill(Color.red.opacity(0.3)).frame(width: 72, height: 72).scaleEffect(micPulse ? 1.2 : 1.0) }; Circle().fill(isListening ? Color.red : Color.cyan).frame(width: 60, height: 60); Image(systemName: isListening ? "mic.fill" : "mic").font(.system(size: 24)).foregroundColor(.white) }
+                            }
+                            Spacer()
+                            Button { selectedMenu = 3 } label: { Image(systemName: "message").font(.system(size: 18)).foregroundColor(.white).frame(width: 48, height: 48).background(Color.white.opacity(0.1)).clipShape(Circle()) }
+                        }
+                        .padding(.horizontal, 24).padding(.vertical, 14)
+                        .background(Color(red: 0.09, green: 0.11, blue: 0.16))
                     }
                 }
             }
-        }
-        .sheet(isPresented: $showCamera) { CameraView() }
-        .sheet(isPresented: $showMusic) {
-            VStack { HStack { Text(musicTitle).bold(); Spacer(); Button("Kapat") { showMusic = false } }.padding(); MusicWebView(url: musicURL) }
-        }
-        .onAppear {
-            assistant.onTool = { tool, params in
-                if tool == "playMusic" {
-                    let q = (params["query"] as? String ?? "müzik").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-                    musicTitle = params["query"] as? String ?? "Müzik"
-                    musicURL = URL(string: "https://www.youtube.com/results?search_query=\(q)") ?? URL(string: "https://www.youtube.com")!
-                    showMusic = true
+            .sheet(isPresented: $showSettings) { SettingsView().environmentObject(settings) }
+            .sheet(isPresented: $showAssistantPanel) { AssistantPanel(isPresented: $showAssistantPanel, ble: ble) }
+            .alert("Arıza kodları silinsin mi?", isPresented: $showClearDTCConfirm) { Button("Sil", role: .destructive) { ble.clearDTCs() }; Button("Vazgeç", role: .cancel) {} }
+            .onAppear {
+                tripStartTime = Date()
+                // Ani fren takibi
+                Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+                    if ble.speed < lastAniFrenSpeed - 10 {
+                        ble.aniFrenCount += 1
+                    }
+                    lastAniFrenSpeed = ble.speed
                 }
-                if tool == "stopMusic" { showMusic = false }
-                if tool == "openRoute" {
-                    let q = params["query"] as? String ?? ""
-                    let from = location.lastCoord ?? location.region.center
-                    nav.destination = q
-                    nav.searchAndRoute(from: from, query: q) { _ in }
-                    selectedMenu = 1
-                }
-                if tool == "mapControl" { selectedMenu = 1 }
-                if tool == "openCamera" { showCamera = true }
-                if tool == "closeCamera" { showCamera = false }
-                if tool == "showTab" { if let idx = params["index"] as? Int { selectedMenu = idx } }
-                if tool == "saveDrive" { logger.saveDrive(ble.vehicle) }
-                if tool == "sendMailDirect" {
-                    logger.saveDrive(ble.vehicle)
-                    EmailSender.send(to: userGmail, appPassword: gmailAppPass, csv: logger.csvText(), summary: logger.summaryEmail()) { _, msg in mailStatus = msg; assistant.speak(msg) }
-                }
-                if tool == "valetOn" { valet.enabled = true; valet.save() }
-                if tool == "valetOff" { valet.enabled = false; valet.save() }
-                if tool == "readDTC" { ble.readDTCs() }
-                if tool == "clearDTC" { ble.clearDTCs() }
-            }
-            assistant.getVehicle = { ble.vehicle }
-            assistant.getHistory = { logger.summaryForAI() }
-            assistant.getEmailCSV = { logger.csvText() }
-            assistant.getEmailSummary = { logger.summaryEmail() }
-            assistant.getAnalysis = { days in logger.localAnalysis(days: days) }
-            assistant.getLocation = { (location.lastCoord?.latitude ?? location.region.center.latitude, location.lastCoord?.longitude ?? location.region.center.longitude) }
-            assistant.getTripSummary = { trips.ozet() }
-            assistant.getValet = { valet.enabled ? "Valet açık" : "Valet kapalı." }
-            assistant.getDTC = { ble.dtcStatus }
-            ble.onVehicleUpdate = { v in
-                trips.activeDriverName = drivers.activeName()
-                trips.isle(v)
-                if let m = valet.kontrol(v) { assistant.speak(m) }
-            }
-            Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
-                if ble.vehicle.connected && ble.vehicle.rpm > 0 { logger.saveDrive(ble.vehicle) }
             }
         }
     }
+    func startListening() { micPulse = true; assistantListening = true; showAssistantPanel = true }
+    func stopListening() { micPulse = false; assistantListening = false }
 }
 
 struct DashboardCard: View {
-    var title: String; var value: String; var unit: String
+    let title: String; let value: String; let unit: String; let icon: String; let color: Color; let sub: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.caption2).foregroundColor(.cyan.opacity(0.8))
-            HStack(alignment: .bottom, spacing: 2) {
-                Text(value).font(.system(size: 28)).foregroundColor(.white)
-                Text(unit).font(.caption).foregroundColor(.cyan).padding(.bottom, 4)
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(Color.white.opacity(0.05)).cornerRadius(12)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack { Image(systemName: icon).foregroundColor(color); Text(title).font(.system(size: 9, weight: .bold)).foregroundColor(.gray); Spacer() }
+            HStack(alignment: .bottom, spacing: 2) { Text(value).font(.system(size: 28, weight: .black)).foregroundColor(.white); Text(unit).font(.system(size: 11, weight: .bold)).foregroundColor(.gray).padding(.bottom, 4) }
+            Text(sub).font(.system(size: 10)).foregroundColor(.gray)
+        }.padding(14).frame(maxWidth: .infinity, minHeight: 110, alignment: .leading).background(Color.white.opacity(0.06)).cornerRadius(16)
+    }
+}
+
+struct StatusPill: View {
+    let label: String; let value: String; let active: Bool; let color: Color
+    var body: some View {
+        VStack(spacing: 4) { Text(label).font(.system(size: 9, weight: .bold)).foregroundColor(.gray); Text(value).font(.system(size: 13, weight: .black)).foregroundColor(active ? color : .white) }.frame(maxWidth: .infinity).padding(.vertical, 10).background(active ? color.opacity(0.15) : Color.white.opacity(0.05)).cornerRadius(12)
     }
 }
 struct TopStat: View {
