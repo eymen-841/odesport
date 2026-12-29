@@ -8,7 +8,7 @@ workflows:
     scripts:
       - name: Build unsigned IPA for Sideloadly
         script: |
-          xcodebuild -project ODESport.xcodeproj -scheme ODESport -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -destination "generic/platform=iOS" build
+          xcodebuild -project ODESport.xcodeproj -scheme ODESport -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
           APP_PATH=$(find ~/Library/Developer/Xcode/DerivedData -name "ODESport.app" | head -n 1)
           echo "App found at $APP_PATH"
           mkdir -p build/Payload
